@@ -4,7 +4,8 @@ import { differenceInYears, parseISO } from 'date-fns';
 import { useParams } from 'react-router-dom';
 import React, { Component, createContext, useContext, useEffect, useState, useMemo } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useNavigate, useLocation } from 'react-router-dom';
-import { onAuthStateChanged, auth, db, doc, getDoc, setDoc, signOut, signInWithPopup, googleProvider, serverTimestamp, query, collection, onSnapshot, updateDoc, getDocs, deleteDoc } from './firebase';
+import { onAuthStateChanged, auth, db, doc, getDoc, setDoc, signOut, signInWithPopup, googleProvider, serverTimestamp, query, collection, onSnapshot, updateDoc, getDocs, deleteDoc, writeBatch, limit } from './firebase';
+import { processRedBgPhoto, ProcessedPhoto } from './utils/photo';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   LayoutDashboard, 
@@ -26,7 +27,10 @@ import {
   Copy,
   Share2,
   Trash2,
-  Pencil
+  Pencil,
+  Upload,
+  Camera,
+  Image as ImageIcon
 } from 'lucide-react';
 
 // --- Error Handling ---
@@ -706,15 +710,20 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 
 // --- Form Schema ---
+const NIK_REGEX = /^[0-9]{16}$/;
+
 const studentSchema = z.object({
-  fullName: z.string().min(3, 'Nama lengkap minimal 3 karakter'),
-  birthPlace: z.string().min(2, 'Tempat lahir minimal 2 karakter'),
-  birthDate: z.string().min(1, 'Tanggal lahir harus diisi'),
+  fullName: z.string().trim().min(3, 'Nama lengkap minimal 3 karakter').max(100, 'Nama lengkap maksimal 100 karakter'),
+  nik: z.string().trim().regex(NIK_REGEX, 'NIK harus terdiri dari 16 digit angka'),
+  birthPlace: z.string().trim().min(2, 'Tempat lahir minimal 2 karakter').max(100, 'Tempat lahir maksimal 100 karakter'),
+  birthDate: z.string().min(1, 'Tanggal lahir harus diisi').max(20),
   gender: z.enum(['Laki-laki', 'Perempuan']),
-  sdClass: z.string().min(1, 'Kelas di SD harus dipilih'),
-  parentName: z.string().min(3, 'Nama orang tua minimal 3 karakter'),
-  phoneNumber: z.string().min(10, 'Nomor telepon minimal 10 digit'),
-  address: z.string().min(5, 'Alamat minimal 5 karakter'),
+  sdClass: z.string().min(1, 'Kelas di SD harus dipilih').max(30),
+  fatherName: z.string().trim().min(2, 'Nama ayah minimal 2 karakter').max(100, 'Nama ayah maksimal 100 karakter'),
+  motherName: z.string().trim().min(2, 'Nama ibu minimal 2 karakter').max(100, 'Nama ibu maksimal 100 karakter'),
+  parentName: z.string().trim().max(100, 'Nama wali maksimal 100 karakter').optional(),
+  phoneNumber: z.string().trim().min(10, 'Nomor telepon minimal 10 digit').max(20, 'Nomor telepon maksimal 20 digit'),
+  address: z.string().trim().min(5, 'Alamat minimal 5 karakter').max(500, 'Alamat maksimal 500 karakter'),
 });
 
 type StudentFormValues = z.infer<typeof studentSchema>;
@@ -724,23 +733,75 @@ type StudentFormValues = z.infer<typeof studentSchema>;
 const RegisterPage = () => {
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { register, handleSubmit, formState: { errors } } = useForm<StudentFormValues>({
+  const [photo, setPhoto] = useState<ProcessedPhoto | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
+  const { register, handleSubmit, setValue, formState: { errors } } = useForm<StudentFormValues>({
     resolver: zodResolver(studentSchema),
+    defaultValues: {
+      gender: 'Laki-laki',
+      parentName: '',
+    },
   });
 
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setPhotoError(null);
+    setIsProcessingPhoto(true);
+    try {
+      const processed = await processRedBgPhoto(file);
+      setPhoto(processed);
+    } catch (err: any) {
+      setPhotoError(err?.message || 'Gagal memproses foto. Silakan coba foto lain.');
+    } finally {
+      setIsProcessingPhoto(false);
+    }
+  };
+
   const onSubmit = async (data: StudentFormValues) => {
+    if (!photo) {
+      setPhotoError('Pas foto 3x4 dengan background merah wajib diunggah.');
+      return;
+    }
+
     setIsSubmitting(true);
     const regId = `REG-${Math.floor(100000 + Math.random() * 900000)}`;
     const path = `students/${regId}`;
     try {
+      const resolvedParentName = data.parentName && data.parentName.trim().length >= 2
+        ? data.parentName.trim()
+        : data.fatherName.trim();
+
       const studentData = {
-        ...data,
+        fullName: data.fullName.trim(),
+        nik: data.nik.trim(),
+        birthPlace: data.birthPlace.trim(),
+        birthDate: data.birthDate,
+        gender: data.gender,
+        sdClass: data.sdClass,
+        fatherName: data.fatherName.trim(),
+        motherName: data.motherName.trim(),
+        parentName: resolvedParentName,
+        phoneNumber: data.phoneNumber.trim(),
+        address: data.address.trim(),
+        hasPhoto: true,
         registrationNumber: regId,
         status: 'pending',
         createdAt: serverTimestamp(),
       };
-      
-      await setDoc(doc(db, 'students', regId), studentData);
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'students', regId), studentData);
+      batch.set(doc(db, 'students', regId, 'photos', 'passport'), {
+        dataUrl: photo.dataUrl,
+        contentType: photo.contentType,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
       navigate(`/success/${regId}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -761,102 +822,239 @@ const RegisterPage = () => {
           <p className="text-emerald-100">Silakan lengkapi data calon siswa dengan benar.</p>
         </div>
 
-        <form onSubmit={handleSubmit(onSubmit)} className="p-8 space-y-6">
-          <div className="grid md:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Nama Lengkap Calon Siswa</label>
-              <input
-                {...register('fullName')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
-                placeholder="Contoh: Ahmad Abdullah"
-              />
-              {errors.fullName && <p className="text-xs text-red-500">{errors.fullName.message}</p>}
-            </div>
+        <form onSubmit={handleSubmit(onSubmit)} className="p-8 space-y-8">
+          {/* Section: Data Calon Siswa */}
+          <div className="space-y-4">
+            <h3 className="text-sm font-bold text-emerald-700 uppercase tracking-wider border-b border-emerald-100 pb-2">
+              Data Calon Siswa
+            </h3>
+            <div className="grid md:grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Nama Lengkap Calon Siswa</label>
+                <input
+                  {...register('fullName')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                  placeholder="Contoh: Ahmad Abdullah"
+                />
+                {errors.fullName && <p className="text-xs text-red-500">{errors.fullName.message}</p>}
+              </div>
 
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Jenis Kelamin</label>
-              <select
-                {...register('gender')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none bg-white"
-              >
-                <option value="Laki-laki">Laki-laki</option>
-                <option value="Perempuan">Perempuan</option>
-              </select>
-            </div>
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">NIK (Nomor Induk Kependudukan)</label>
+                <input
+                  {...register('nik')}
+                  inputMode="numeric"
+                  maxLength={16}
+                  onChange={(e) => {
+                    const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 16);
+                    setValue('nik', digitsOnly, { shouldValidate: true });
+                  }}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none font-mono"
+                  placeholder="16 digit angka sesuai KK"
+                />
+                {errors.nik && <p className="text-xs text-red-500">{errors.nik.message}</p>}
+              </div>
 
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Tempat Lahir</label>
-              <input
-                {...register('birthPlace')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
-                placeholder="Contoh: Jakarta"
-              />
-              {errors.birthPlace && <p className="text-xs text-red-500">{errors.birthPlace.message}</p>}
-            </div>
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Jenis Kelamin</label>
+                <select
+                  {...register('gender')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none bg-white"
+                >
+                  <option value="Laki-laki">Laki-laki</option>
+                  <option value="Perempuan">Perempuan</option>
+                </select>
+              </div>
 
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Tanggal Lahir</label>
-              <input
-                type="date"
-                {...register('birthDate')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
-              />
-              {errors.birthDate && <p className="text-xs text-red-500">{errors.birthDate.message}</p>}
-            </div>
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Kelas di SD</label>
+                <select
+                  {...register('sdClass')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none bg-white"
+                >
+                  <option value="">Pilih Kelas</option>
+                  <option value="Belum Sekolah">Belum Sekolah</option>
+                  <option value="Kelas 1">Kelas 1</option>
+                  <option value="Kelas 2">Kelas 2</option>
+                  <option value="Kelas 3">Kelas 3</option>
+                  <option value="Kelas 4">Kelas 4</option>
+                  <option value="Kelas 5">Kelas 5</option>
+                  <option value="Kelas 6">Kelas 6</option>
+                </select>
+                {errors.sdClass && <p className="text-xs text-red-500">{errors.sdClass.message}</p>}
+              </div>
 
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Kelas di SD</label>
-              <select
-                {...register('sdClass')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none bg-white"
-              >
-                <option value="">Pilih Kelas</option>
-                <option value="Belum Sekolah">Belum Sekolah</option>
-                <option value="Kelas 1">Kelas 1</option>
-                <option value="Kelas 2">Kelas 2</option>
-                <option value="Kelas 3">Kelas 3</option>
-                <option value="Kelas 4">Kelas 4</option>
-                <option value="Kelas 5">Kelas 5</option>
-                <option value="Kelas 6">Kelas 6</option>
-              </select>
-              {errors.sdClass && <p className="text-xs text-red-500">{errors.sdClass.message}</p>}
-            </div>
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Tempat Lahir</label>
+                <input
+                  {...register('birthPlace')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                  placeholder="Contoh: Jakarta"
+                />
+                {errors.birthPlace && <p className="text-xs text-red-500">{errors.birthPlace.message}</p>}
+              </div>
 
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Nama Orang Tua / Wali</label>
-              <input
-                {...register('parentName')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
-                placeholder="Nama Ayah/Ibu"
-              />
-              {errors.parentName && <p className="text-xs text-red-500">{errors.parentName.message}</p>}
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700">Nomor Telepon (WhatsApp)</label>
-              <input
-                {...register('phoneNumber')}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
-                placeholder="0812xxxxxxxx"
-              />
-              {errors.phoneNumber && <p className="text-xs text-red-500">{errors.phoneNumber.message}</p>}
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Tanggal Lahir</label>
+                <input
+                  type="date"
+                  {...register('birthDate')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                />
+                {errors.birthDate && <p className="text-xs text-red-500">{errors.birthDate.message}</p>}
+              </div>
             </div>
           </div>
 
-          <div className="space-y-2">
-            <label className="text-sm font-semibold text-gray-700">Alamat Lengkap</label>
-            <textarea
-              {...register('address')}
-              rows={3}
-              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none resize-none"
-              placeholder="Alamat tempat tinggal sekarang"
-            />
-            {errors.address && <p className="text-xs text-red-500">{errors.address.message}</p>}
+          {/* Section: Data Orang Tua / Wali */}
+          <div className="space-y-4">
+            <h3 className="text-sm font-bold text-emerald-700 uppercase tracking-wider border-b border-emerald-100 pb-2">
+              Data Orang Tua / Wali
+            </h3>
+            <div className="grid md:grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Nama Ayah</label>
+                <input
+                  {...register('fatherName')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                  placeholder="Nama lengkap ayah kandung"
+                />
+                {errors.fatherName && <p className="text-xs text-red-500">{errors.fatherName.message}</p>}
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Nama Ibu</label>
+                <input
+                  {...register('motherName')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                  placeholder="Nama lengkap ibu kandung"
+                />
+                {errors.motherName && <p className="text-xs text-red-500">{errors.motherName.message}</p>}
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">
+                  Nama Wali <span className="text-gray-400 font-normal">(opsional)</span>
+                </label>
+                <input
+                  {...register('parentName')}
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                  placeholder="Kosongkan jika sama dengan Nama Ayah"
+                />
+                {errors.parentName && <p className="text-xs text-red-500">{errors.parentName.message}</p>}
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-semibold text-gray-700">Nomor Telepon (WhatsApp)</label>
+                <input
+                  {...register('phoneNumber')}
+                  inputMode="tel"
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none"
+                  placeholder="0812xxxxxxxx"
+                />
+                {errors.phoneNumber && <p className="text-xs text-red-500">{errors.phoneNumber.message}</p>}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-sm font-semibold text-gray-700">Alamat Lengkap</label>
+              <textarea
+                {...register('address')}
+                rows={3}
+                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none resize-none"
+                placeholder="Alamat tempat tinggal sekarang"
+              />
+              {errors.address && <p className="text-xs text-red-500">{errors.address.message}</p>}
+            </div>
+          </div>
+
+          {/* Section: Pas Foto Background Merah */}
+          <div className="space-y-4">
+            <h3 className="text-sm font-bold text-emerald-700 uppercase tracking-wider border-b border-emerald-100 pb-2">
+              Pas Foto 3×4 (Background Merah)
+            </h3>
+            <div className="flex flex-col sm:flex-row gap-6 items-start sm:items-center p-5 rounded-2xl border-2 border-dashed border-gray-200 bg-gray-50/70">
+              <div className="w-28 h-[149px] rounded-xl overflow-hidden flex-shrink-0 border-2 border-red-200 bg-red-600/90 shadow-inner flex flex-col items-center justify-center text-white relative">
+                {photo ? (
+                  <img
+                    src={photo.dataUrl}
+                    alt="Preview pas foto calon siswa"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="text-center px-2">
+                    <Camera className="w-7 h-7 mx-auto mb-1.5 opacity-90" />
+                    <span className="text-[11px] font-bold block leading-tight">Foto 3×4</span>
+                    <span className="text-[10px] opacity-90 block mt-0.5">BG Merah</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 space-y-3">
+                <div>
+                  <p className="text-sm font-semibold text-gray-800">
+                    Unggah Pas Foto Calon Siswa <span className="text-red-500">*</span>
+                  </p>
+                  <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                    Gunakan pas foto resmi dengan latar belakang (background) merah. Format JPG, PNG, atau WebP, maks. 5 MB. Foto otomatis disesuaikan ke rasio 3×4.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <label className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold cursor-pointer transition-all ${
+                    isProcessingPhoto
+                      ? 'bg-gray-200 text-gray-500 pointer-events-none'
+                      : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm'
+                  }`}>
+                    {isProcessingPhoto ? (
+                      <Clock className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    {isProcessingPhoto ? 'Memproses...' : photo ? 'Ganti Foto' : 'Pilih Foto'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={handlePhotoChange}
+                      disabled={isProcessingPhoto}
+                    />
+                  </label>
+
+                  {photo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhoto(null);
+                        setPhotoError(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-all"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      Hapus
+                    </button>
+                  )}
+                </div>
+
+                {photo && !photoError && (
+                  <p className="text-xs text-emerald-700 font-medium flex items-center gap-1.5">
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    Foto siap dikirim (rasio 3×4)
+                  </p>
+                )}
+                {photoError && (
+                  <p className="text-xs text-red-500 font-medium flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                    {photoError}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
 
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || isProcessingPhoto}
             className="w-full py-4 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {isSubmitting ? <Clock className="w-5 h-5 animate-spin" /> : <CheckCircle className="w-5 h-5" />}
@@ -964,24 +1162,38 @@ const SuccessPage = () => {
 const ProgressPage = () => {
   const [regId, setRegId] = useState('');
   const [student, setStudent] = useState<any>(null);
+  const [studentPhoto, setStudentPhoto] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState('');
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regId) return;
+    if (!regId.trim()) return;
     
+    const cleanRegId = regId.trim().toUpperCase();
     setIsSearching(true);
     setError('');
     setStudent(null);
+    setStudentPhoto(null);
     
-    const path = `students/${regId.toUpperCase()}`;
+    const path = `students/${cleanRegId}`;
     try {
-      const docRef = doc(db, 'students', regId.toUpperCase());
+      const docRef = doc(db, 'students', cleanRegId);
       const docSnap = await getDoc(docRef);
       
       if (docSnap.exists()) {
-        setStudent(docSnap.data());
+        const data = docSnap.data();
+        setStudent(data);
+        if (data.hasPhoto) {
+          try {
+            const photoSnap = await getDoc(doc(db, 'students', cleanRegId, 'photos', 'passport'));
+            if (photoSnap.exists()) {
+              setStudentPhoto(photoSnap.data().dataUrl || null);
+            }
+          } catch (photoErr) {
+            console.error('Failed to load student photo:', photoErr);
+          }
+        }
       } else {
         setError('Nomor registrasi tidak ditemukan. Silakan cek kembali.');
       }
@@ -1058,14 +1270,37 @@ const ProgressPage = () => {
             </div>
 
             <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4 py-4 border-y border-gray-50">
-                <div>
-                  <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Nama Calon Siswa</p>
-                  <p className="font-semibold text-gray-900">{student.fullName}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Jenis Kelamin</p>
-                  <p className="font-semibold text-gray-900">{student.gender}</p>
+              <div className="flex flex-col sm:flex-row gap-6 py-4 border-y border-gray-50 items-start">
+                {studentPhoto && (
+                  <img
+                    src={studentPhoto}
+                    alt={`Foto ${student.fullName}`}
+                    className="w-24 h-32 object-cover rounded-xl border border-gray-200 shadow-sm flex-shrink-0"
+                  />
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 w-full">
+                  <div>
+                    <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Nama Calon Siswa</p>
+                    <p className="font-semibold text-gray-900">{student.fullName}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Jenis Kelamin</p>
+                    <p className="font-semibold text-gray-900">{student.gender}</p>
+                  </div>
+                  {student.nik && (
+                    <div>
+                      <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">NIK</p>
+                      <p className="font-mono font-semibold text-gray-900">{student.nik}</p>
+                    </div>
+                  )}
+                  {(student.fatherName || student.motherName) && (
+                    <div>
+                      <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">Orang Tua (Ayah / Ibu)</p>
+                      <p className="font-semibold text-gray-900 text-sm">
+                        {student.fatherName || '-'} / {student.motherName || '-'}
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1095,7 +1330,7 @@ const ProgressPage = () => {
                             console.error('Error adding logo to PDF:', e);
                           }
                           
-                          // Header (Matching the provided image)
+                          // Header
                           doc.setFont('helvetica', 'bold');
                           doc.setFontSize(14);
                           doc.text('YAYASAN ABU DZAR AL-GHIFFARY', 110, 20, { align: 'center' });
@@ -1120,28 +1355,31 @@ const ProgressPage = () => {
                           // Narrative
                           doc.setFontSize(11);
                           doc.setFont('helvetica', 'bold');
-                          doc.text('SURAT KETERANGAN DITERIMA', 105, 68, { align: 'center' });
+                          doc.text('SURAT KETERANGAN DITERIMA', 105, 66, { align: 'center' });
                           
                           doc.setFont('helvetica', 'normal');
                           const narrative = `Berdasarkan hasil verifikasi data pendaftaran, dengan ini Panitia Penerimaan Siswa Baru MDTA ABU DZAR menyatakan bahwa calon siswa di bawah ini:`;
                           const splitNarrative = doc.splitTextToSize(narrative, 170);
-                          doc.text(splitNarrative, 20, 78);
+                          doc.text(splitNarrative, 20, 75);
 
                           doc.setFont('helvetica', 'bold');
-                          doc.text('DITERIMA', 105, 88, { align: 'center' });
+                          doc.text('DITERIMA', 105, 86, { align: 'center' });
                           doc.setFont('helvetica', 'normal');
 
                           // Student Data
-                          let y = 100;
-                          const labels = [
-                            ['No. Registrasi', student.registrationNumber],
-                            ['Nama Lengkap', student.fullName],
-                            ['Jenis Kelamin', student.gender],
-                            ['Tempat, Tgl Lahir', `${student.birthPlace}, ${student.birthDate}`],
-                            ['Kelas di SD', student.sdClass],
-                            ['Nama Orang Tua', student.parentName],
-                            ['Nomor Telepon', student.phoneNumber],
-                            ['Alamat', student.address]
+                          let y = 96;
+                          const labels: [string, string][] = [
+                            ['No. Registrasi', student.registrationNumber || '-'],
+                            ['Nama Lengkap', student.fullName || '-'],
+                            ['NIK', student.nik || '-'],
+                            ['Jenis Kelamin', student.gender || '-'],
+                            ['Tempat, Tgl Lahir', `${student.birthPlace || '-'}, ${student.birthDate || '-'}`],
+                            ['Kelas di SD', student.sdClass || '-'],
+                            ['Nama Ayah', student.fatherName || '-'],
+                            ['Nama Ibu', student.motherName || '-'],
+                            ['Nama Wali/Ortu', student.parentName || '-'],
+                            ['Nomor Telepon', student.phoneNumber || '-'],
+                            ['Alamat', student.address || '-']
                           ];
 
                           labels.forEach(([label, value]) => {
@@ -1149,17 +1387,25 @@ const ProgressPage = () => {
                             doc.text(`${label}`, 25, y);
                             doc.text(':', 65, y);
                             doc.setFont('helvetica', 'normal');
-                            const splitValue = doc.splitTextToSize(value, 115);
+                            const splitValue = doc.splitTextToSize(String(value), 115);
                             doc.text(splitValue, 70, y);
-                            y += (splitValue.length * 6);
+                            y += (splitValue.length * 5.8);
                           });
 
                           // Photo Box
                           y += 10;
                           doc.setLineWidth(0.2);
-                          doc.rect(25, y, 30, 40); // 3x4 ratio
-                          doc.setFontSize(8);
-                          doc.text('Foto 3x4', 40, y + 20, { align: 'center' });
+                          if (studentPhoto) {
+                            try {
+                              doc.addImage(studentPhoto, 'JPEG', 25, y, 30, 40);
+                            } catch (e) {
+                              console.error('Error adding student photo to PDF:', e);
+                            }
+                          } else {
+                            doc.setFontSize(8);
+                            doc.text('Foto 3x4', 40, y + 20, { align: 'center' });
+                          }
+                          doc.rect(25, y, 30, 40); // 3x4 ratio border
 
                           // Signature
                           doc.setFontSize(11);
@@ -1171,7 +1417,7 @@ const ProgressPage = () => {
                           doc.text(`Dicetak pada: ${today}`, 130, y);
                           doc.text('Tanda Tangan Orang Tua/Wali', 130, y + 10);
                           doc.line(130, y + 40, 185, y + 40);
-                          doc.text(`( ${student.parentName} )`, 130, y + 45);
+                          doc.text(`( ${student.parentName || student.fatherName || '-'} )`, 130, y + 45);
 
                           // Footer Info
                           doc.setFontSize(9);
@@ -1230,50 +1476,157 @@ const AdminDashboard = () => {
   
   const [editingStudent, setEditingStudent] = useState<any | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editPhotoDataUrl, setEditPhotoDataUrl] = useState<string | null>(null);
+  const [editPhotoDirty, setEditPhotoDirty] = useState<'unchanged' | 'updated' | 'removed'>('unchanged');
+  const [isLoadingEditPhoto, setIsLoadingEditPhoto] = useState(false);
+  const [isProcessingEditPhoto, setIsProcessingEditPhoto] = useState(false);
+  const [previewStudent, setPreviewStudent] = useState<any | null>(null);
+  const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+  const [isLoadingPreviewPhoto, setIsLoadingPreviewPhoto] = useState(false);
+
   const [editForm, setEditForm] = useState({
     fullName: '',
+    nik: '',
     gender: 'Laki-laki',
     birthPlace: '',
     birthDate: '',
     sdClass: '',
+    fatherName: '',
+    motherName: '',
     parentName: '',
     phoneNumber: '',
     address: '',
     status: 'pending'
   });
 
-  const handleOpenEdit = (s: any) => {
+  const handleOpenPhotoPreview = async (s: any) => {
+    setPreviewStudent(s);
+    setPreviewPhotoUrl(null);
+    if (!s.hasPhoto) return;
+    setIsLoadingPreviewPhoto(true);
+    try {
+      const photoSnap = await getDoc(doc(db, 'students', s.id, 'photos', 'passport'));
+      if (photoSnap.exists()) {
+        setPreviewPhotoUrl(photoSnap.data().dataUrl || null);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `students/${s.id}/photos/passport`);
+    } finally {
+      setIsLoadingPreviewPhoto(false);
+    }
+  };
+
+  const handleOpenEdit = async (s: any) => {
     setEditingStudent(s);
+    setEditError(null);
+    setEditPhotoDataUrl(null);
+    setEditPhotoDirty('unchanged');
     setEditForm({
       fullName: s.fullName || '',
+      nik: s.nik || '',
       gender: s.gender || 'Laki-laki',
       birthPlace: s.birthPlace || '',
       birthDate: s.birthDate || '',
       sdClass: s.sdClass || '',
+      fatherName: s.fatherName || '',
+      motherName: s.motherName || '',
       parentName: s.parentName || '',
       phoneNumber: s.phoneNumber || '',
       address: s.address || '',
       status: s.status || 'pending',
     });
+
+    if (s.hasPhoto) {
+      setIsLoadingEditPhoto(true);
+      try {
+        const photoSnap = await getDoc(doc(db, 'students', s.id, 'photos', 'passport'));
+        if (photoSnap.exists()) {
+          setEditPhotoDataUrl(photoSnap.data().dataUrl || null);
+        }
+      } catch (err) {
+        console.error('Failed to load edit photo:', err);
+      } finally {
+        setIsLoadingEditPhoto(false);
+      }
+    }
+  };
+
+  const handleEditPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setEditError(null);
+    setIsProcessingEditPhoto(true);
+    try {
+      const processed = await processRedBgPhoto(file);
+      setEditPhotoDataUrl(processed.dataUrl);
+      setEditPhotoDirty('updated');
+    } catch (err: any) {
+      setEditError(err?.message || 'Gagal memproses foto.');
+    } finally {
+      setIsProcessingEditPhoto(false);
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
+    setEditError(null);
+
+    const trimmedNik = editForm.nik.trim();
+    if (trimmedNik && !NIK_REGEX.test(trimmedNik)) {
+      setEditError('NIK harus terdiri dari tepat 16 digit angka.');
+      return;
+    }
+
     setIsSavingEdit(true);
     const path = `students/${editingStudent.id}`;
     try {
-      await updateDoc(doc(db, 'students', editingStudent.id), {
-        fullName: editForm.fullName,
+      const nextHasPhoto =
+        editPhotoDirty === 'updated'
+          ? true
+          : editPhotoDirty === 'removed'
+            ? false
+            : Boolean(editingStudent.hasPhoto);
+
+      const resolvedParentName =
+        editForm.parentName.trim() ||
+        editForm.fatherName.trim() ||
+        editingStudent.parentName ||
+        '-';
+
+      const batch = writeBatch(db);
+      const updatePayload: Record<string, any> = {
+        fullName: editForm.fullName.trim(),
         gender: editForm.gender,
-        birthPlace: editForm.birthPlace,
+        birthPlace: editForm.birthPlace.trim(),
         birthDate: editForm.birthDate,
         sdClass: editForm.sdClass,
-        parentName: editForm.parentName,
-        phoneNumber: editForm.phoneNumber,
-        address: editForm.address,
+        parentName: resolvedParentName,
+        phoneNumber: editForm.phoneNumber.trim(),
+        address: editForm.address.trim(),
         status: editForm.status,
-      });
+        hasPhoto: nextHasPhoto,
+      };
+      if (trimmedNik) updatePayload.nik = trimmedNik;
+      if (editForm.fatherName.trim()) updatePayload.fatherName = editForm.fatherName.trim();
+      if (editForm.motherName.trim()) updatePayload.motherName = editForm.motherName.trim();
+
+      batch.update(doc(db, 'students', editingStudent.id), updatePayload);
+
+      const photoRef = doc(db, 'students', editingStudent.id, 'photos', 'passport');
+      if (editPhotoDirty === 'updated' && editPhotoDataUrl) {
+        batch.set(photoRef, {
+          dataUrl: editPhotoDataUrl,
+          contentType: 'image/jpeg',
+          updatedAt: serverTimestamp(),
+        });
+      } else if (editPhotoDirty === 'removed' && editingStudent.hasPhoto) {
+        batch.delete(photoRef);
+      }
+
+      await batch.commit();
       setEditingStudent(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
@@ -1284,7 +1637,7 @@ const AdminDashboard = () => {
 
   useEffect(() => {
     const path = 'students';
-    const q = query(collection(db, path));
+    const q = query(collection(db, path), limit(200));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setStudents(data);
@@ -1307,7 +1660,13 @@ const AdminDashboard = () => {
   const deleteStudent = async (id: string) => {
     const path = `students/${id}`;
     try {
-      await deleteDoc(doc(db, 'students', id));
+      const target = students.find(s => s.id === id);
+      const batch = writeBatch(db);
+      if (target?.hasPhoto) {
+        batch.delete(doc(db, 'students', id, 'photos', 'passport'));
+      }
+      batch.delete(doc(db, 'students', id));
+      await batch.commit();
       setDeletingId(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, path);
@@ -1322,13 +1681,17 @@ const AdminDashboard = () => {
     const headers = [
       'No. Registrasi',
       'Nama Lengkap',
+      'NIK',
       'Tempat Lahir',
       'Tanggal Lahir',
       'Jenis Kelamin',
       'Kelas SD',
-      'Nama Orang Tua',
+      'Nama Ayah',
+      'Nama Ibu',
+      'Nama Orang Tua/Wali',
       'Nomor Telepon',
       'Alamat',
+      'Foto',
       'Status',
       'Tanggal Daftar'
     ];
@@ -1338,16 +1701,20 @@ const AdminDashboard = () => {
       ...students.map(s => {
         const createdAt = s.createdAt?.toDate ? s.createdAt.toDate().toLocaleString() : '';
         return [
-          `"${s.registrationNumber}"`,
-          `"${s.fullName}"`,
-          `"${s.birthPlace}"`,
-          `"${s.birthDate}"`,
-          `"${s.gender}"`,
+          `"${s.registrationNumber || ''}"`,
+          `"${(s.fullName || '').replace(/"/g, '""')}"`,
+          `"'${s.nik || '-'}"`,
+          `"${(s.birthPlace || '').replace(/"/g, '""')}"`,
+          `"${s.birthDate || ''}"`,
+          `"${s.gender || ''}"`,
           `"${s.sdClass || '-'}"`,
-          `"${s.parentName}"`,
-          `"${s.phoneNumber}"`,
-          `"${s.address.replace(/"/g, '""')}"`,
-          `"${s.status}"`,
+          `"${(s.fatherName || '-').replace(/"/g, '""')}"`,
+          `"${(s.motherName || '-').replace(/"/g, '""')}"`,
+          `"${(s.parentName || '-').replace(/"/g, '""')}"`,
+          `"${s.phoneNumber || ''}"`,
+          `"${(s.address || '').replace(/"/g, '""')}"`,
+          `"${s.hasPhoto ? 'Ada' : 'Belum'}"`,
+          `"${s.status || ''}"`,
           `"${createdAt}"`
         ].join(',');
       })
@@ -1455,11 +1822,11 @@ const AdminDashboard = () => {
             <thead>
               <tr className="bg-gray-50 border-b border-gray-100">
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">No. Reg</th>
-                <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Nama Siswa</th>
+                <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Nama Siswa / NIK</th>
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Gender</th>
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Kelas SD</th>
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Usia</th>
-                <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Orang Tua</th>
+                <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Orang Tua (Ayah / Ibu)</th>
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Telepon</th>
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Status</th>
                 <th className="px-6 py-4 text-xs font-bold text-gray-400 uppercase tracking-wider">Aksi</th>
@@ -1468,36 +1835,46 @@ const AdminDashboard = () => {
             <tbody className="divide-y divide-gray-50">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-12 text-center">
+                  <td colSpan={9} className="px-6 py-12 text-center">
                     <Clock className="w-8 h-8 text-emerald-600 animate-spin mx-auto mb-2" />
                     <p className="text-gray-500">Memuat data...</p>
                   </td>
                 </tr>
               ) : filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-12 text-center text-gray-500">
+                  <td colSpan={9} className="px-6 py-12 text-center text-gray-500">
                     Tidak ada data pendaftaran.
                   </td>
                 </tr>
               ) : (
                 filteredStudents.map((s) => (
                   <tr key={s.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-6 py-4 font-mono font-bold text-emerald-700">{s.registrationNumber}</td>
+                    <td className="px-6 py-4 font-mono font-bold text-emerald-700 whitespace-nowrap">{s.registrationNumber}</td>
                     <td className="px-6 py-4">
                       <p className="font-semibold text-gray-900">{s.fullName}</p>
+                      <p className="text-xs font-mono text-gray-400 mt-0.5">{s.nik || '-'}</p>
                     </td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`px-2 py-1 rounded text-[10px] font-bold ${
                         s.gender === 'Laki-laki' ? 'bg-blue-50 text-blue-600' : 'bg-pink-50 text-pink-600'
                       }`}>
                         {s.gender}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-gray-600 font-medium">{s.sdClass || '-'}</td>
-                    <td className="px-6 py-4 text-gray-600 font-medium">{calculateAge(s.birthDate)} Tahun</td>
-                    <td className="px-6 py-4 text-gray-600">{s.parentName}</td>
-                    <td className="px-6 py-4 text-gray-600">{s.phoneNumber}</td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4 text-gray-600 font-medium whitespace-nowrap">{s.sdClass || '-'}</td>
+                    <td className="px-6 py-4 text-gray-600 font-medium whitespace-nowrap">{calculateAge(s.birthDate)} Tahun</td>
+                    <td className="px-6 py-4 text-gray-600 text-sm">
+                      {s.fatherName || s.motherName ? (
+                        <div className="space-y-0.5">
+                          <p><span className="text-gray-400 text-xs">A:</span> {s.fatherName || '-'}</p>
+                          <p><span className="text-gray-400 text-xs">I:</span> {s.motherName || '-'}</p>
+                        </div>
+                      ) : (
+                        s.parentName
+                      )}
+                    </td>
+                    <td className="px-6 py-4 text-gray-600 whitespace-nowrap">{s.phoneNumber}</td>
+                    <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                         s.status === 'accepted' ? 'bg-emerald-100 text-emerald-700' :
                         s.status === 'rejected' ? 'bg-red-100 text-red-700' :
@@ -1506,8 +1883,20 @@ const AdminDashboard = () => {
                         {s.status}
                       </span>
                     </td>
-                    <td className="px-6 py-4">
-                      <div className="flex gap-2">
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="flex gap-1">
+                        <button
+                          onClick={() => handleOpenPhotoPreview(s)}
+                          disabled={!s.hasPhoto}
+                          className={`p-2 rounded-lg transition-colors ${
+                            s.hasPhoto
+                              ? 'text-red-600 hover:bg-red-50'
+                              : 'text-gray-300 cursor-not-allowed'
+                          }`}
+                          title={s.hasPhoto ? 'Lihat Pas Foto' : 'Belum Ada Foto'}
+                        >
+                          <ImageIcon className="w-5 h-5" />
+                        </button>
                         <button
                           onClick={() => handleOpenEdit(s)}
                           className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
@@ -1546,6 +1935,49 @@ const AdminDashboard = () => {
         </div>
       </div>
 
+      {/* Photo Preview Modal */}
+      <AnimatePresence>
+        {previewStudent && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100"
+            >
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900">{previewStudent.fullName}</h3>
+                  <p className="text-xs font-mono text-emerald-600 font-bold">{previewStudent.registrationNumber}</p>
+                </div>
+                <button
+                  onClick={() => setPreviewStudent(null)}
+                  className="p-1.5 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="w-full aspect-[3/4] rounded-2xl overflow-hidden bg-gray-100 border border-gray-200 flex items-center justify-center">
+                {isLoadingPreviewPhoto ? (
+                  <Clock className="w-8 h-8 text-emerald-600 animate-spin" />
+                ) : previewPhotoUrl ? (
+                  <img
+                    src={previewPhotoUrl}
+                    alt={`Pas foto ${previewStudent.fullName}`}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <p className="text-sm text-gray-400">Foto tidak ditemukan.</p>
+                )}
+              </div>
+              {previewStudent.nik && (
+                <p className="text-xs text-center font-mono text-gray-500 mt-3">NIK: {previewStudent.nik}</p>
+              )}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Edit Student Modal */}
       <AnimatePresence>
         {editingStudent && (
@@ -1572,6 +2004,55 @@ const AdminDashboard = () => {
               </div>
 
               <form onSubmit={handleSaveEdit} className="space-y-4">
+                {editError && (
+                  <div className="p-3 bg-red-50 border border-red-100 rounded-xl flex items-center gap-2 text-xs text-red-700 font-medium">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    {editError}
+                  </div>
+                )}
+
+                {/* Edit Photo Section */}
+                <div className="flex items-center gap-4 p-3 rounded-2xl bg-gray-50 border border-gray-200">
+                  <div className="w-16 h-[85px] rounded-xl overflow-hidden flex-shrink-0 border border-red-200 bg-red-600/90 flex items-center justify-center text-white">
+                    {isLoadingEditPhoto ? (
+                      <Clock className="w-5 h-5 animate-spin" />
+                    ) : editPhotoDataUrl ? (
+                      <img src={editPhotoDataUrl} alt="Preview" className="w-full h-full object-cover" />
+                    ) : (
+                      <Camera className="w-5 h-5 opacity-90" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <p className="text-xs font-semibold text-gray-700">Pas Foto 3×4 (Background Merah)</p>
+                    <div className="flex flex-wrap gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer transition-all">
+                        {isProcessingEditPhoto ? <Clock className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                        {editPhotoDataUrl ? 'Ganti Foto' : 'Upload Foto'}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={handleEditPhotoChange}
+                          disabled={isProcessingEditPhoto}
+                        />
+                      </label>
+                      {editPhotoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditPhotoDataUrl(null);
+                            setEditPhotoDirty('removed');
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-red-600 hover:bg-red-50 transition-all"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Hapus Foto
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Nama Lengkap</label>
@@ -1585,6 +2066,19 @@ const AdminDashboard = () => {
                   </div>
 
                   <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">NIK (16 digit)</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={16}
+                      value={editForm.nik}
+                      onChange={(e) => setEditForm({ ...editForm, nik: e.target.value.replace(/\D/g, '').slice(0, 16) })}
+                      placeholder="16 digit angka"
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none font-mono"
+                    />
+                  </div>
+
+                  <div>
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Jenis Kelamin</label>
                     <select
                       value={editForm.gender}
@@ -1593,6 +2087,24 @@ const AdminDashboard = () => {
                     >
                       <option value="Laki-laki">Laki-laki</option>
                       <option value="Perempuan">Perempuan</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Kelas di SD</label>
+                    <select
+                      value={editForm.sdClass}
+                      onChange={(e) => setEditForm({ ...editForm, sdClass: e.target.value })}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none bg-white"
+                    >
+                      <option value="">Pilih Kelas</option>
+                      <option value="Belum Sekolah">Belum Sekolah</option>
+                      <option value="Kelas 1">Kelas 1</option>
+                      <option value="Kelas 2">Kelas 2</option>
+                      <option value="Kelas 3">Kelas 3</option>
+                      <option value="Kelas 4">Kelas 4</option>
+                      <option value="Kelas 5">Kelas 5</option>
+                      <option value="Kelas 6">Kelas 6</option>
                     </select>
                   </div>
 
@@ -1619,28 +2131,29 @@ const AdminDashboard = () => {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">Kelas di SD</label>
-                    <select
-                      value={editForm.sdClass}
-                      onChange={(e) => setEditForm({ ...editForm, sdClass: e.target.value })}
-                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none bg-white"
-                    >
-                      <option value="">Pilih Kelas</option>
-                      <option value="Belum Sekolah">Belum Sekolah</option>
-                      <option value="Kelas 1">Kelas 1</option>
-                      <option value="Kelas 2">Kelas 2</option>
-                      <option value="Kelas 3">Kelas 3</option>
-                      <option value="Kelas 4">Kelas 4</option>
-                      <option value="Kelas 5">Kelas 5</option>
-                      <option value="Kelas 6">Kelas 6</option>
-                    </select>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Nama Ayah</label>
+                    <input
+                      type="text"
+                      value={editForm.fatherName}
+                      onChange={(e) => setEditForm({ ...editForm, fatherName: e.target.value })}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Nama Ibu</label>
+                    <input
+                      type="text"
+                      value={editForm.motherName}
+                      onChange={(e) => setEditForm({ ...editForm, motherName: e.target.value })}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none"
+                    />
                   </div>
 
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Nama Orang Tua / Wali</label>
                     <input
                       type="text"
-                      required
                       value={editForm.parentName}
                       onChange={(e) => setEditForm({ ...editForm, parentName: e.target.value })}
                       className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none"
@@ -1658,7 +2171,7 @@ const AdminDashboard = () => {
                     />
                   </div>
 
-                  <div>
+                  <div className="md:col-span-2">
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Status Pendaftaran</label>
                     <select
                       value={editForm.status}
@@ -1693,7 +2206,7 @@ const AdminDashboard = () => {
                   </button>
                   <button
                     type="submit"
-                    disabled={isSavingEdit}
+                    disabled={isSavingEdit || isProcessingEditPhoto}
                     className="flex-1 px-4 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 disabled:opacity-50 text-sm flex items-center justify-center gap-2"
                   >
                     {isSavingEdit ? <Clock className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}

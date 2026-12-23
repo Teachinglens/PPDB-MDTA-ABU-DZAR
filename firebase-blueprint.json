@@ -5,27 +5,66 @@
       "description": "A student application for MDTA ABU DZAR",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "fullName": { "type": "string" },
-        "birthPlace": { "type": "string" },
-        "birthDate": { "type": "string", "format": "date" },
+        "id": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "nik": { "type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9]{16}$" },
+        "birthPlace": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "birthDate": { "type": "string", "format": "date", "maxLength": 20 },
         "gender": { "type": "string", "enum": ["Laki-laki", "Perempuan"] },
-        "parentName": { "type": "string" },
-        "phoneNumber": { "type": "string" },
-        "address": { "type": "string" },
+        "sdClass": { "type": "string", "maxLength": 30 },
+        "fatherName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "motherName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "parentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phoneNumber": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "hasPhoto": { "type": "boolean" },
         "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
-        "registrationNumber": { "type": "string" },
+        "registrationNumber": { "type": "string", "maxLength": 30, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["fullName", "birthDate", "gender", "parentName", "phoneNumber", "status"]
+      "required": [
+        "fullName",
+        "nik",
+        "birthPlace",
+        "birthDate",
+        "gender",
+        "sdClass",
+        "fatherName",
+        "motherName",
+        "parentName",
+        "phoneNumber",
+        "address",
+        "hasPhoto",
+        "status",
+        "registrationNumber",
+        "createdAt"
+      ]
+    },
+    "StudentPhoto": {
+      "title": "StudentPhoto",
+      "description": "Compressed 3x4 passport photo (red background) stored separately from the student document to keep list queries compact",
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 250000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp);base64,"
+        },
+        "contentType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dataUrl", "contentType", "updatedAt"]
     },
     "User": {
       "title": "User",
       "description": "System user profile",
       "type": "object",
       "properties": {
-        "uid": { "type": "string" },
-        "email": { "type": "string" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
         "role": { "type": "string", "enum": ["admin", "user"] }
       },
       "required": ["uid", "email", "role"]
@@ -35,6 +74,10 @@
     "/students/{studentId}": {
       "schema": "Student",
       "description": "Collection of student applications"
+    },
+    "/students/{studentId}/photos/{photoId}": {
+      "schema": "StudentPhoto",
+      "description": "Compressed 3x4 passport photo subcollection for each student"
     },
     "/users/{userId}": {
       "schema": "User",
