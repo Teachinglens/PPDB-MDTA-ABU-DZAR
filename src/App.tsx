@@ -4,7 +4,7 @@ import { differenceInYears, parseISO } from 'date-fns';
 import { useParams } from 'react-router-dom';
 import React, { Component, createContext, useContext, useEffect, useState, useMemo } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useNavigate, useLocation } from 'react-router-dom';
-import { onAuthStateChanged, auth, db, doc, getDoc, setDoc, signOut, signInWithPopup, googleProvider, serverTimestamp, query, collection, onSnapshot, updateDoc, getDocs, deleteDoc, writeBatch, limit } from './firebase';
+import { onAuthStateChanged, auth, db, doc, getDoc, setDoc, signOut, signInWithPopup, googleProvider, serverTimestamp, query, collection, onSnapshot, updateDoc, getDocs, deleteDoc, writeBatch, runTransaction, deleteField, limit } from './firebase';
 import { processRedBgPhoto, ProcessedPhoto, processMadrasahLogo } from './utils/photo';
 import { generateAdminStudentPdf } from './utils/studentPdf';
 import { motion, AnimatePresence } from 'motion/react';
@@ -32,7 +32,9 @@ import {
   Upload,
   Camera,
   Image as ImageIcon,
-  Printer
+  Printer,
+  Calendar,
+  MessageCircle
 } from 'lucide-react';
 
 // --- Error Handling ---
@@ -441,17 +443,33 @@ const Footer = () => (
 
 const Home = () => {
   const [count, setCount] = useState<number | null>(null);
+  const [academicYear, setAcademicYear] = useState<string>(DEFAULT_ACADEMIC_YEAR);
 
   useEffect(() => {
+    let active = true;
+    const fetchSettings = async () => {
+      try {
+        const settingsSnap = await getDoc(doc(db, 'settings', 'madrasah'));
+        if (active && settingsSnap.exists() && settingsSnap.data().academicYear) {
+          setAcademicYear(settingsSnap.data().academicYear);
+        }
+      } catch (error) {
+        console.error('Error fetching madrasah settings:', error);
+      }
+    };
     const fetchCount = async () => {
       try {
         const snapshot = await getDocs(collection(db, 'students'));
-        setCount(snapshot.size);
+        if (active) setCount(snapshot.size);
       } catch (error) {
         console.error("Error fetching student count:", error);
       }
     };
+    fetchSettings();
     fetchCount();
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -463,7 +481,7 @@ const Home = () => {
           transition={{ duration: 0.5 }}
         >
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 mb-6">
-            Pendaftaran Tahun Ajaran 2026/2027
+            Pendaftaran Tahun Ajaran {academicYear}
           </span>
           <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-gray-900 leading-tight mb-6">
             Membangun Generasi <br />
@@ -711,8 +729,33 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 
-// --- Form Schema ---
+// --- Constants & Helpers ---
 const NIK_REGEX = /^[0-9]{16}$/;
+const ACADEMIC_YEAR_REGEX = /^[0-9]{4}([/\-][0-9]{4})?$/;
+const DEFAULT_ACADEMIC_YEAR = '2026/2027';
+const ADMIN_WHATSAPP_NUMBER = '6285716555746';
+const ADMIN_WHATSAPP_DISPLAY = '085716555746';
+
+const getJakartaDateKey = (): string => {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fallback below
+  }
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
 const studentSchema = z.object({
   fullName: z.string().trim().min(3, 'Nama lengkap minimal 3 karakter').max(100, 'Nama lengkap maksimal 100 karakter'),
@@ -735,6 +778,7 @@ type StudentFormValues = z.infer<typeof studentSchema>;
 const RegisterPage = () => {
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [academicYear, setAcademicYear] = useState<string>(DEFAULT_ACADEMIC_YEAR);
   const [photo, setPhoto] = useState<ProcessedPhoto | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
@@ -745,6 +789,24 @@ const RegisterPage = () => {
       parentName: '',
     },
   });
+
+  useEffect(() => {
+    let active = true;
+    const loadSettings = async () => {
+      try {
+        const settingsSnap = await getDoc(doc(db, 'settings', 'madrasah'));
+        if (active && settingsSnap.exists() && settingsSnap.data().academicYear) {
+          setAcademicYear(settingsSnap.data().academicYear);
+        }
+      } catch (err) {
+        console.error('Failed to load academic year setting:', err);
+      }
+    };
+    loadSettings();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -770,43 +832,71 @@ const RegisterPage = () => {
     }
 
     setIsSubmitting(true);
-    const regId = `REG-${Math.floor(100000 + Math.random() * 900000)}`;
-    const path = `students/${regId}`;
+    const dateKey = getJakartaDateKey();
+    let activePath = `counters/${dateKey}`;
     try {
       const resolvedParentName = data.parentName && data.parentName.trim().length >= 2
         ? data.parentName.trim()
         : data.fatherName.trim();
 
-      const studentData = {
-        fullName: data.fullName.trim(),
-        nik: data.nik.trim(),
-        birthPlace: data.birthPlace.trim(),
-        birthDate: data.birthDate,
-        gender: data.gender,
-        sdClass: data.sdClass,
-        fatherName: data.fatherName.trim(),
-        motherName: data.motherName.trim(),
-        parentName: resolvedParentName,
-        phoneNumber: data.phoneNumber.trim(),
-        address: data.address.trim(),
-        hasPhoto: true,
-        registrationNumber: regId,
-        status: 'pending',
-        createdAt: serverTimestamp(),
-      };
+      const regId = await runTransaction(db, async (tx) => {
+        const counterRef = doc(db, 'counters', dateKey);
+        const counterSnap = await tx.get(counterRef);
+        const prevNumber = counterSnap.exists() ? Number(counterSnap.data().lastNumber || 0) : 0;
+        const nextNumber = prevNumber + 1;
+        const generatedId = `${dateKey}-${String(nextNumber).padStart(3, '0')}`;
+        activePath = `students/${generatedId}`;
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'students', regId), studentData);
-      batch.set(doc(db, 'students', regId, 'photos', 'passport'), {
-        dataUrl: photo.dataUrl,
-        contentType: photo.contentType,
-        updatedAt: serverTimestamp(),
+        if (!counterSnap.exists()) {
+          tx.set(counterRef, {
+            dateKey,
+            lastNumber: 1,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.update(counterRef, {
+            lastNumber: nextNumber,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const studentData = {
+          fullName: data.fullName.trim(),
+          nik: data.nik.trim(),
+          birthPlace: data.birthPlace.trim(),
+          birthDate: data.birthDate,
+          gender: data.gender,
+          sdClass: data.sdClass,
+          fatherName: data.fatherName.trim(),
+          motherName: data.motherName.trim(),
+          parentName: resolvedParentName,
+          phoneNumber: data.phoneNumber.trim(),
+          address: data.address.trim(),
+          academicYear,
+          hasPhoto: true,
+          registrationNumber: generatedId,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        };
+
+        tx.set(doc(db, 'students', generatedId), studentData);
+        tx.set(doc(db, 'students', generatedId, 'photos', 'passport'), {
+          dataUrl: photo.dataUrl,
+          contentType: photo.contentType,
+          updatedAt: serverTimestamp(),
+        });
+
+        return generatedId;
       });
-      await batch.commit();
 
-      navigate(`/success/${regId}`);
+      navigate(`/success/${regId}`, {
+        state: {
+          fullName: data.fullName.trim(),
+          academicYear,
+        },
+      });
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+      handleFirestoreError(error, OperationType.WRITE, activePath);
     } finally {
       setIsSubmitting(false);
     }
@@ -820,6 +910,10 @@ const RegisterPage = () => {
         className="bg-white rounded-3xl shadow-xl border border-gray-100 overflow-hidden"
       >
         <div className="bg-emerald-600 p-8 text-white">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/40 text-emerald-50 text-xs font-semibold mb-3">
+            <Calendar className="w-3.5 h-3.5" />
+            Tahun Ajaran {academicYear}
+          </div>
           <h2 className="text-3xl font-bold mb-2">Formulir Pendaftaran</h2>
           <p className="text-emerald-100">Silakan lengkapi data calon siswa dengan benar.</p>
         </div>
@@ -1070,7 +1164,32 @@ const RegisterPage = () => {
 
 const SuccessPage = () => {
   const { regId } = useParams<{ regId: string }>();
+  const location = useLocation();
+  const routeState = (location.state || {}) as { fullName?: string; academicYear?: string };
+  const [studentName, setStudentName] = useState<string>(routeState.fullName || '');
+  const [academicYear, setAcademicYear] = useState<string>(routeState.academicYear || '');
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!regId || (studentName && academicYear)) return;
+    let active = true;
+    const loadInfo = async () => {
+      try {
+        const snap = await getDoc(doc(db, 'students', regId));
+        if (active && snap.exists()) {
+          const data = snap.data();
+          if (!studentName && data.fullName) setStudentName(data.fullName);
+          if (!academicYear && data.academicYear) setAcademicYear(data.academicYear);
+        }
+      } catch (err) {
+        console.error('Failed to fetch registration summary:', err);
+      }
+    };
+    loadInfo();
+    return () => {
+      active = false;
+    };
+  }, [regId, studentName, academicYear]);
 
   const copyToClipboard = () => {
     if (!regId) return;
@@ -1079,10 +1198,20 @@ const SuccessPage = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const shareToWhatsApp = () => {
-    const message = `Halo, saya baru saja mendaftar di MDTA ABU DZAR. Nomor Registrasi saya adalah: *${regId}*. Saya menyimpannya untuk mengecek progres pendaftaran nanti.`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank');
-  };
+  const waMessage = [
+    `Assalamu'alaikum Admin Panitia PSB MDTA ABU DZAR,`,
+    ``,
+    `Saya ingin melakukan konfirmasi pendaftaran siswa baru:`,
+    `- No. Registrasi: ${regId || '-'}`,
+    studentName ? `- Nama Calon Siswa: ${studentName}` : null,
+    academicYear ? `- Tahun Ajaran: ${academicYear}` : null,
+    ``,
+    `Mohon informasi proses selanjutnya. Terima kasih.`,
+  ]
+    .filter((line): line is string => line !== null)
+    .join('\n');
+
+  const waConfirmUrl = `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(waMessage)}`;
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-12 text-center">
@@ -1091,49 +1220,74 @@ const SuccessPage = () => {
         animate={{ scale: 1, opacity: 1 }}
         className="bg-white p-8 sm:p-12 rounded-[2.5rem] shadow-2xl shadow-emerald-100 border border-emerald-50 relative overflow-hidden"
       >
-        {/* Decorative background element */}
         <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-50 rounded-full -mr-16 -mt-16 opacity-50" />
-        
+
         <div className="w-24 h-24 bg-emerald-600 text-white rounded-3xl flex items-center justify-center mx-auto mb-8 rotate-3 shadow-lg shadow-emerald-200">
           <CheckCircle className="w-12 h-12" />
         </div>
 
-        <h2 className="text-3xl sm:text-4xl font-black text-gray-900 mb-4">Alhamdulillah, <br/><span className="text-emerald-600">Pendaftaran Berhasil!</span></h2>
-        
-        <div className="max-w-md mx-auto mb-10">
+        <h2 className="text-3xl sm:text-4xl font-black text-gray-900 mb-4">
+          Alhamdulillah, <br />
+          <span className="text-emerald-600">Pendaftaran Berhasil!</span>
+        </h2>
+
+        <div className="max-w-md mx-auto mb-8">
           <p className="text-gray-600 leading-relaxed">
             Data pendaftaran Anda telah masuk ke sistem kami. <span className="font-bold text-gray-900">PENTING:</span> Mohon simpan atau screenshot nomor registrasi di bawah ini agar tidak hilang.
           </p>
         </div>
 
-        <div className="relative group mb-10">
+        <div className="relative group mb-8">
           <div className="absolute inset-0 bg-emerald-600 blur-2xl opacity-10 group-hover:opacity-20 transition-opacity" />
-          <div className="relative bg-white p-8 rounded-3xl border-2 border-dashed border-emerald-200 flex flex-col items-center justify-center">
+          <div className="relative bg-white p-6 sm:p-8 rounded-3xl border-2 border-dashed border-emerald-200 flex flex-col items-center justify-center">
             <p className="text-xs font-bold text-emerald-600 uppercase tracking-[0.2em] mb-3">Nomor Registrasi Anda</p>
-            <p className="text-5xl sm:text-6xl font-black text-gray-900 tracking-tighter mb-6 font-mono">{regId}</p>
-            
-            <div className="flex flex-wrap justify-center gap-3">
-              <button
-                onClick={copyToClipboard}
-                className={`flex items-center gap-2 px-6 py-3 rounded-xl font-bold transition-all ${
-                  copied 
-                    ? 'bg-emerald-600 text-white scale-95' 
-                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                }`}
-              >
-                {copied ? <CheckCircle className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
-                {copied ? 'Tersalin!' : 'Salin Nomor'}
-              </button>
-              
-              <button
-                onClick={shareToWhatsApp}
-                className="flex items-center gap-2 px-6 py-3 bg-green-50 text-green-700 rounded-xl font-bold hover:bg-green-100 transition-all"
-              >
-                <Share2 className="w-5 h-5" />
-                Simpan ke WA
-              </button>
+            <p className="text-3xl sm:text-5xl font-black text-gray-900 tracking-tight mb-2 font-mono break-all">{regId}</p>
+            {(studentName || academicYear) && (
+              <p className="text-sm text-gray-500 mb-5">
+                {studentName}
+                {studentName && academicYear ? ' • ' : ''}
+                {academicYear ? `TA ${academicYear}` : ''}
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={copyToClipboard}
+              className={`flex items-center gap-2 px-6 py-3 rounded-xl font-bold transition-all ${
+                copied
+                  ? 'bg-emerald-600 text-white scale-95'
+                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              }`}
+            >
+              {copied ? <CheckCircle className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
+              {copied ? 'Nomor Tersalin!' : 'Salin Nomor Registrasi'}
+            </button>
+          </div>
+        </div>
+
+        {/* WhatsApp Confirmation Card */}
+        <div className="bg-green-50 border border-green-200 rounded-3xl p-6 mb-8 text-left">
+          <div className="flex items-start gap-3 mb-4">
+            <div className="bg-green-600 text-white p-2.5 rounded-2xl flex-shrink-0">
+              <MessageCircle className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="font-bold text-gray-900 text-base">Langkah Selanjutnya: Konfirmasi WhatsApp</h3>
+              <p className="text-sm text-gray-600 mt-1 leading-relaxed">
+                Mohon segera lakukan konfirmasi pendaftaran Anda ke panitia PSB melalui WhatsApp di nomor{' '}
+                <span className="font-bold text-green-800 font-mono">{ADMIN_WHATSAPP_DISPLAY}</span>.
+              </p>
             </div>
           </div>
+          <a
+            href={waConfirmUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full inline-flex items-center justify-center gap-2 px-6 py-4 bg-green-600 text-white rounded-2xl font-bold hover:bg-green-700 transition-all shadow-lg shadow-green-200"
+          >
+            <MessageCircle className="w-5 h-5" />
+            Konfirmasi via WhatsApp ({ADMIN_WHATSAPP_DISPLAY})
+          </a>
         </div>
 
         <div className="grid sm:grid-cols-2 gap-4">
@@ -1153,8 +1307,8 @@ const SuccessPage = () => {
           </Link>
         </div>
 
-        <p className="mt-10 text-xs text-gray-400 italic">
-          *Gunakan nomor ini untuk mengecek status penerimaan di halaman "Cek Progres".
+        <p className="mt-8 text-xs text-gray-400 italic">
+          *Gunakan nomor ini untuk mengecek status penerimaan di halaman &quot;Cek Progres&quot;.
         </p>
       </motion.div>
     </div>
@@ -1236,7 +1390,7 @@ const ProgressPage = () => {
         <input
           value={regId}
           onChange={(e) => setRegId(e.target.value)}
-          placeholder="Masukkan Nomor Registrasi (Contoh: REG-123456)"
+          placeholder="Masukkan No. Registrasi (Contoh: 2026-04-01-001)"
           className="flex-grow px-6 py-4 rounded-2xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all outline-none text-lg font-mono"
         />
         <button
@@ -1404,6 +1558,7 @@ const AdminDashboard = () => {
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
+  const [yearFilter, setYearFilter] = useState('all');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   
   const [editingStudent, setEditingStudent] = useState<any | null>(null);
@@ -1425,6 +1580,13 @@ const AdminDashboard = () => {
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoSuccess, setLogoSuccess] = useState<string | null>(null);
 
+  const [academicYear, setAcademicYear] = useState<string>(DEFAULT_ACADEMIC_YEAR);
+  const [isYearModalOpen, setIsYearModalOpen] = useState(false);
+  const [yearInput, setYearInput] = useState<string>(DEFAULT_ACADEMIC_YEAR);
+  const [isSavingYear, setIsSavingYear] = useState(false);
+  const [yearError, setYearError] = useState<string | null>(null);
+  const [yearSuccess, setYearSuccess] = useState<string | null>(null);
+
   const [editForm, setEditForm] = useState({
     fullName: '',
     nik: '',
@@ -1437,26 +1599,68 @@ const AdminDashboard = () => {
     parentName: '',
     phoneNumber: '',
     address: '',
+    academicYear: DEFAULT_ACADEMIC_YEAR,
     status: 'pending'
   });
 
   useEffect(() => {
     let active = true;
-    const loadLogo = async () => {
+    const loadSettings = async () => {
       try {
-        const logoSnap = await getDoc(doc(db, 'settings', 'madrasah'));
-        if (active && logoSnap.exists()) {
-          setMadrasahLogo(logoSnap.data().logoDataUrl || null);
+        const settingsSnap = await getDoc(doc(db, 'settings', 'madrasah'));
+        if (active && settingsSnap.exists()) {
+          const data = settingsSnap.data();
+          setMadrasahLogo(data.logoDataUrl || null);
+          if (data.academicYear) {
+            setAcademicYear(data.academicYear);
+            setYearInput(data.academicYear);
+          }
         }
       } catch (err) {
-        console.error('Failed to load madrasah logo:', err);
+        console.error('Failed to load madrasah settings:', err);
       }
     };
-    loadLogo();
+    loadSettings();
     return () => {
       active = false;
     };
   }, []);
+
+  const handleOpenYearModal = () => {
+    setYearInput(academicYear);
+    setYearError(null);
+    setYearSuccess(null);
+    setIsYearModalOpen(true);
+  };
+
+  const handleSaveAcademicYear = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = yearInput.trim();
+    if (!ACADEMIC_YEAR_REGEX.test(trimmed)) {
+      setYearError('Format tahun ajaran tidak valid. Gunakan format seperti 2026/2027 atau 2027/2028.');
+      return;
+    }
+    setIsSavingYear(true);
+    setYearError(null);
+    setYearSuccess(null);
+    const path = 'settings/madrasah';
+    try {
+      await setDoc(
+        doc(db, 'settings', 'madrasah'),
+        {
+          academicYear: trimmed,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setAcademicYear(trimmed);
+      setYearSuccess(`Tahun penerimaan aktif berhasil diubah menjadi ${trimmed}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } finally {
+      setIsSavingYear(false);
+    }
+  };
 
   const handleOpenLogoModal = () => {
     setLogoDraft(null);
@@ -1489,11 +1693,15 @@ const AdminDashboard = () => {
     setLogoSuccess(null);
     const path = 'settings/madrasah';
     try {
-      await setDoc(doc(db, 'settings', 'madrasah'), {
-        logoDataUrl: logoDraft.dataUrl,
-        contentType: logoDraft.contentType,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'settings', 'madrasah'),
+        {
+          logoDataUrl: logoDraft.dataUrl,
+          contentType: logoDraft.contentType,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       setMadrasahLogo(logoDraft.dataUrl);
       setLogoDraft(null);
       setLogoSuccess('Logo kop surat berhasil disimpan dan otomatis digunakan di semua cetakan PDF.');
@@ -1510,12 +1718,16 @@ const AdminDashboard = () => {
     setLogoSuccess(null);
     const path = 'settings/madrasah';
     try {
-      await deleteDoc(doc(db, 'settings', 'madrasah'));
+      await updateDoc(doc(db, 'settings', 'madrasah'), {
+        logoDataUrl: deleteField(),
+        contentType: deleteField(),
+        updatedAt: serverTimestamp(),
+      });
       setMadrasahLogo(null);
       setLogoDraft(null);
       setLogoSuccess('Logo kustom dihapus. Kop surat kembali menggunakan lambang default.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
+      handleFirestoreError(err, OperationType.UPDATE, path);
     } finally {
       setIsSavingLogo(false);
     }
@@ -1576,6 +1788,7 @@ const AdminDashboard = () => {
       parentName: s.parentName || '',
       phoneNumber: s.phoneNumber || '',
       address: s.address || '',
+      academicYear: s.academicYear || '',
       status: s.status || 'pending',
     });
 
@@ -1622,6 +1835,12 @@ const AdminDashboard = () => {
       return;
     }
 
+    const trimmedYear = editForm.academicYear.trim();
+    if (trimmedYear && !ACADEMIC_YEAR_REGEX.test(trimmedYear)) {
+      setEditError('Format tahun ajaran tidak valid. Gunakan format seperti 2026/2027.');
+      return;
+    }
+
     setIsSavingEdit(true);
     const path = `students/${editingStudent.id}`;
     try {
@@ -1652,6 +1871,7 @@ const AdminDashboard = () => {
         hasPhoto: nextHasPhoto,
       };
       if (trimmedNik) updatePayload.nik = trimmedNik;
+      if (trimmedYear) updatePayload.academicYear = trimmedYear;
       if (editForm.fatherName.trim()) updatePayload.fatherName = editForm.fatherName.trim();
       if (editForm.motherName.trim()) updatePayload.motherName = editForm.motherName.trim();
 
@@ -1715,13 +1935,32 @@ const AdminDashboard = () => {
     }
   };
 
-  const filteredStudents = students.filter(s => filter === 'all' || s.status === filter);
+  const availableYears = useMemo(() => {
+    const yearSet = new Set<string>([academicYear]);
+    students.forEach(s => {
+      if (s.academicYear) yearSet.add(s.academicYear);
+    });
+    return Array.from(yearSet).sort((a, b) => b.localeCompare(a));
+  }, [students, academicYear]);
+
+  const yearScopedStudents = useMemo(
+    () =>
+      students.filter(s =>
+        yearFilter === 'all' ? true : (s.academicYear || 'Belum Ditentukan') === yearFilter
+      ),
+    [students, yearFilter]
+  );
+
+  const filteredStudents = yearScopedStudents.filter(
+    s => filter === 'all' || s.status === filter
+  );
 
   const downloadData = () => {
-    if (students.length === 0) return;
+    if (filteredStudents.length === 0) return;
 
     const headers = [
       'No. Registrasi',
+      'Tahun Ajaran',
       'Nama Lengkap',
       'NIK',
       'Tempat Lahir',
@@ -1740,10 +1979,11 @@ const AdminDashboard = () => {
 
     const csvRows = [
       headers.join(','),
-      ...students.map(s => {
+      ...filteredStudents.map(s => {
         const createdAt = s.createdAt?.toDate ? s.createdAt.toDate().toLocaleString() : '';
         return [
           `"${s.registrationNumber || ''}"`,
+          `"${s.academicYear || '-'}"`,
           `"${(s.fullName || '').replace(/"/g, '""')}"`,
           `"'${s.nik || '-'}"`,
           `"${(s.birthPlace || '').replace(/"/g, '""')}"`,
@@ -1767,7 +2007,8 @@ const AdminDashboard = () => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `data_siswa_psb_${new Date().toISOString().split('T')[0]}.csv`);
+    const suffix = yearFilter !== 'all' ? `_${yearFilter.replace(/[^\w]/g, '-')}` : '';
+    link.setAttribute('download', `data_siswa_psb${suffix}_${new Date().toISOString().split('T')[0]}.csv`);
     link.style.visibility = 'hidden';
     document.body.appendChild(link);
     link.click();
@@ -1775,12 +2016,12 @@ const AdminDashboard = () => {
   };
 
   const stats = {
-    total: students.length,
-    pending: students.filter(s => s.status === 'pending').length,
-    accepted: students.filter(s => s.status === 'accepted').length,
-    rejected: students.filter(s => s.status === 'rejected').length,
-    male: students.filter(s => s.gender === 'Laki-laki').length,
-    female: students.filter(s => s.gender === 'Perempuan').length,
+    total: yearScopedStudents.length,
+    pending: yearScopedStudents.filter(s => s.status === 'pending').length,
+    accepted: yearScopedStudents.filter(s => s.status === 'accepted').length,
+    rejected: yearScopedStudents.filter(s => s.status === 'rejected').length,
+    male: yearScopedStudents.filter(s => s.gender === 'Laki-laki').length,
+    female: yearScopedStudents.filter(s => s.gender === 'Perempuan').length,
   };
 
   const calculateAge = (birthDate: string) => {
@@ -1796,9 +2037,20 @@ const AdminDashboard = () => {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
         <div>
           <h2 className="text-3xl font-bold text-gray-900">Dashboard Panitia</h2>
-          <p className="text-gray-500">Kelola pendaftaran siswa baru MDTA ABU DZAR.</p>
+          <p className="text-gray-500">
+            Kelola pendaftaran siswa baru MDTA ABU DZAR • TA aktif{' '}
+            <span className="font-semibold text-emerald-700">{academicYear}</span>
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleOpenYearModal}
+            className="px-4 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-sm font-semibold hover:bg-emerald-100 transition-all flex items-center gap-2"
+          >
+            <Calendar className="w-4 h-4" />
+            Tahun Ajaran: {academicYear}
+          </button>
           <button
             type="button"
             onClick={handleOpenLogoModal}
@@ -1815,6 +2067,19 @@ const AdminDashboard = () => {
             <Download className="w-4 h-4" />
             Download Data
           </button>
+          <select
+            value={yearFilter}
+            onChange={(e) => setYearFilter(e.target.value)}
+            aria-label="Filter Tahun Ajaran"
+            className="px-3 py-2 bg-white text-gray-700 border border-gray-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none"
+          >
+            <option value="all">Semua Tahun</option>
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                TA {yr}
+              </option>
+            ))}
+          </select>
           {['all', 'pending', 'accepted', 'rejected'].map((f) => (
             <button
               key={f}
@@ -1900,7 +2165,12 @@ const AdminDashboard = () => {
               ) : (
                 filteredStudents.map((s) => (
                   <tr key={s.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-6 py-4 font-mono font-bold text-emerald-700 whitespace-nowrap">{s.registrationNumber}</td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <p className="font-mono font-bold text-emerald-700">{s.registrationNumber}</p>
+                      {s.academicYear && (
+                        <p className="text-[10px] font-semibold text-gray-400 mt-0.5">TA {s.academicYear}</p>
+                      )}
+                    </td>
                     <td className="px-6 py-4">
                       <p className="font-semibold text-gray-900">{s.fullName}</p>
                       <p className="text-xs font-mono text-gray-400 mt-0.5">{s.nik || '-'}</p>
@@ -2247,7 +2517,18 @@ const AdminDashboard = () => {
                     />
                   </div>
 
-                  <div className="md:col-span-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Tahun Ajaran</label>
+                    <input
+                      type="text"
+                      value={editForm.academicYear}
+                      onChange={(e) => setEditForm({ ...editForm, academicYear: e.target.value })}
+                      placeholder="Contoh: 2026/2027"
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none font-mono"
+                    />
+                  </div>
+
+                  <div>
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Status Pendaftaran</label>
                     <select
                       value={editForm.status}
@@ -2442,6 +2723,109 @@ const AdminDashboard = () => {
                   Simpan Logo
                 </button>
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Academic Year Settings Modal */}
+      <AnimatePresence>
+        {isYearModalOpen && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border border-gray-100"
+            >
+              <div className="flex justify-between items-center mb-5 pb-4 border-b border-gray-100">
+                <div>
+                  <h3 className="text-xl font-bold text-gray-900">Tahun Penerimaan Aktif</h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Digunakan pada beranda, formulir pendaftaran, dan data siswa baru.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setIsYearModalOpen(false)}
+                  className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-all"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveAcademicYear} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-2">Pilih Cepat</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {['2025/2026', '2026/2027', '2027/2028', '2028/2029', '2029/2030', '2030/2031'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setYearInput(preset);
+                          setYearError(null);
+                        }}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all font-mono ${
+                          yearInput.trim() === preset
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-emerald-50 hover:border-emerald-200'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Atau Ketik Tahun Ajaran
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={yearInput}
+                    onChange={(e) => {
+                      setYearInput(e.target.value);
+                      setYearError(null);
+                    }}
+                    placeholder="Contoh: 2027/2028"
+                    className="w-full px-4 py-3 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 focus:border-transparent outline-none font-mono"
+                  />
+                </div>
+
+                {yearError && (
+                  <div className="p-3 bg-red-50 border border-red-100 rounded-xl flex items-center gap-2 text-xs text-red-700 font-medium">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    {yearError}
+                  </div>
+                )}
+
+                {yearSuccess && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center gap-2 text-xs text-emerald-800 font-medium">
+                    <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                    {yearSuccess}
+                  </div>
+                )}
+
+                <div className="flex gap-3 pt-4 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => setIsYearModalOpen(false)}
+                    className="flex-1 px-4 py-3 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition-all text-sm"
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingYear}
+                    className="flex-1 px-4 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 disabled:opacity-50 text-sm flex items-center justify-center gap-2"
+                  >
+                    {isSavingYear ? <Clock className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                    Simpan Tahun
+                  </button>
+                </div>
+              </form>
             </motion.div>
           </div>
         )}

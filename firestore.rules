@@ -11,34 +11,32 @@ service cloud.firestore {
     // ===============================================================
     //
     // Collection: users/{userId}
-    // Fields:
     //   - uid: string (required, max 128)
     //   - email: string (required, max 254)
     //   - role: string (required, 'admin' or 'user')
     //
+    // Collection: settings/madrasah
+    //   - logoDataUrl: string (optional, max 250000, image data URL)
+    //   - contentType: string (optional, 'image/jpeg' | 'image/png' | 'image/webp')
+    //   - academicYear: string (optional, e.g. '2026/2027')
+    //   - updatedAt: timestamp (required, == request.time)
+    //
+    // Collection: counters/{dateKey} (dateKey format: YYYY-MM-DD)
+    //   - dateKey: string (required, == dateKey)
+    //   - lastNumber: int (required, monotonically incremented by 1)
+    //   - updatedAt: timestamp (required, == request.time)
+    //
     // Collection: students/{studentId}
-    // Fields:
-    //   - fullName: string (required, 3..100)
-    //   - nik: string (required on create, 16 digits)
-    //   - birthPlace: string (required on create, 2..100)
-    //   - birthDate: string (required, 1..20)
-    //   - gender: string (required, 'Laki-laki' or 'Perempuan')
-    //   - sdClass: string (required on create, 1..30)
-    //   - fatherName: string (required on create, 2..100)
-    //   - motherName: string (required on create, 2..100)
-    //   - parentName: string (required, 2..100)
-    //   - phoneNumber: string (required, 10..20)
-    //   - address: string (required on create, 5..500)
+    //   - fullName, nik, birthPlace, birthDate, gender, sdClass
+    //   - fatherName, motherName, parentName, phoneNumber, address
+    //   - academicYear: string (optional on legacy, required on create)
     //   - hasPhoto: bool (required on create, true)
-    //   - status: string (required, 'pending', 'accepted', 'rejected')
-    //   - registrationNumber: string (required on create, matches studentId)
-    //   - createdAt: timestamp (required on create, == request.time)
+    //   - status: string ('pending', 'accepted', 'rejected')
+    //   - registrationNumber: string (matches studentId, e.g. YYYY-MM-DD-001)
+    //   - createdAt: timestamp (== request.time on create)
     //
     // Subcollection: students/{studentId}/photos/{photoId} (photoId == 'passport')
-    // Fields:
-    //   - dataUrl: string (required, max 250000, image data URL)
-    //   - contentType: string (required, 'image/jpeg' | 'image/png' | 'image/webp')
-    //   - updatedAt: timestamp (required, == request.time)
+    //   - dataUrl, contentType, updatedAt
     //
     // ===============================================================
 
@@ -57,6 +55,14 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidAcademicYear(val) {
+      return val is string && val.size() >= 4 && val.size() <= 20 && val.matches('^[0-9]{4}([/\\-][0-9]{4})?$');
     }
 
     function isBootstrappedAdminEmail() {
@@ -90,13 +96,13 @@ service cloud.firestore {
       return data.keys().hasAll([
           'fullName', 'nik', 'birthPlace', 'birthDate', 'gender',
           'sdClass', 'fatherName', 'motherName', 'parentName',
-          'phoneNumber', 'address', 'hasPhoto', 'status',
+          'phoneNumber', 'address', 'academicYear', 'hasPhoto', 'status',
           'registrationNumber', 'createdAt'
         ]) &&
         data.keys().hasOnly([
           'fullName', 'nik', 'birthPlace', 'birthDate', 'gender',
           'sdClass', 'fatherName', 'motherName', 'parentName',
-          'phoneNumber', 'address', 'hasPhoto', 'status',
+          'phoneNumber', 'address', 'academicYear', 'hasPhoto', 'status',
           'registrationNumber', 'createdAt'
         ]) &&
         data.fullName is string && data.fullName.size() >= 3 && data.fullName.size() <= 100 &&
@@ -110,6 +116,7 @@ service cloud.firestore {
         data.parentName is string && data.parentName.size() >= 2 && data.parentName.size() <= 100 &&
         data.phoneNumber is string && data.phoneNumber.size() >= 10 && data.phoneNumber.size() <= 20 &&
         data.address is string && data.address.size() >= 5 && data.address.size() <= 500 &&
+        isValidAcademicYear(data.academicYear) &&
         data.hasPhoto is bool && data.hasPhoto == true &&
         data.status == 'pending' &&
         data.registrationNumber is string && data.registrationNumber == studentId &&
@@ -125,7 +132,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'fullName', 'nik', 'birthPlace', 'birthDate', 'gender',
           'sdClass', 'fatherName', 'motherName', 'parentName',
-          'phoneNumber', 'address', 'hasPhoto', 'status',
+          'phoneNumber', 'address', 'academicYear', 'hasPhoto', 'status',
           'registrationNumber', 'createdAt'
         ]) &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
@@ -140,6 +147,7 @@ service cloud.firestore {
         (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 100)) &&
         (!('motherName' in data) || (data.motherName is string && data.motherName.size() <= 100)) &&
         (!('address' in data) || (data.address is string && data.address.size() <= 500)) &&
+        (!('academicYear' in data) || isValidAcademicYear(data.academicYear)) &&
         (!('hasPhoto' in data) || data.hasPhoto is bool) &&
         (!('registrationNumber' in data) || (data.registrationNumber is string && data.registrationNumber.size() <= 30));
     }
@@ -156,19 +164,33 @@ service cloud.firestore {
     }
 
     function isValidMadrasahSettings(data) {
-      return data.keys().hasAll(['logoDataUrl', 'contentType', 'updatedAt']) &&
-        data.keys().hasOnly(['logoDataUrl', 'contentType', 'updatedAt']) &&
-        data.logoDataUrl is string &&
-        data.logoDataUrl.size() > 0 &&
-        data.logoDataUrl.size() <= 250000 &&
-        data.logoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
-        data.contentType in ['image/jpeg', 'image/png', 'image/webp'] &&
+      return data.keys().hasAll(['updatedAt']) &&
+        data.keys().hasOnly(['logoDataUrl', 'contentType', 'academicYear', 'updatedAt']) &&
+        data.updatedAt == request.time &&
+        (!('logoDataUrl' in data) || (
+          data.logoDataUrl is string &&
+          data.logoDataUrl.size() > 0 &&
+          data.logoDataUrl.size() <= 250000 &&
+          data.logoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
+        )) &&
+        (!('contentType' in data) || data.contentType in ['image/jpeg', 'image/png', 'image/webp']) &&
+        (!('academicYear' in data) || isValidAcademicYear(data.academicYear));
+    }
+
+    function isValidCounter(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'lastNumber', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'lastNumber', 'updatedAt']) &&
+        data.dateKey is string &&
+        data.dateKey == dateKey &&
+        data.lastNumber is int &&
+        data.lastNumber >= 1 &&
+        data.lastNumber <= 100000 &&
         data.updatedAt == request.time;
     }
 
     // --- Collection Rules ---
 
-    // Shared madrasah branding settings (letterhead logo)
+    // Shared madrasah branding & admission year settings
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && settingId == 'madrasah';
       allow list: if false;
@@ -180,8 +202,23 @@ service cloud.firestore {
         isValidId(settingId) &&
         settingId == 'madrasah' &&
         isValidMadrasahSettings(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['logoDataUrl', 'contentType', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['logoDataUrl', 'contentType', 'academicYear', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(settingId) && settingId == 'madrasah';
+    }
+
+    // Daily sequential registration counters (YYYY-MM-DD)
+    match /counters/{dateKey} {
+      allow get: if isValidDateKey(dateKey);
+      allow list: if isAdmin();
+      allow create: if isValidDateKey(dateKey) &&
+        isValidCounter(incoming(), dateKey) &&
+        incoming().lastNumber == 1;
+      allow update: if isValidDateKey(dateKey) &&
+        isValidCounter(incoming(), dateKey) &&
+        incoming().lastNumber == existing().lastNumber + 1 &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastNumber', 'updatedAt']);
+      allow delete: if isAdmin() && isValidDateKey(dateKey);
     }
 
     // Users collection (PII restricted to owner or admin)
@@ -207,7 +244,7 @@ service cloud.firestore {
       // Bulk list restricted to admins to protect student PII (NIK, phone, address)
       allow list: if isAdmin();
 
-      // Public registration: must include valid new fields and atomic photo document
+      // Public registration: must include valid fields, academicYear, and atomic photo document
       allow create: if isValidId(studentId) &&
         isValidNewStudent(incoming(), studentId) &&
         existsAfter(/databases/$(database)/documents/students/$(studentId)/photos/passport);
@@ -219,7 +256,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName', 'nik', 'birthPlace', 'birthDate', 'gender',
           'sdClass', 'fatherName', 'motherName', 'parentName',
-          'phoneNumber', 'address', 'hasPhoto', 'status'
+          'phoneNumber', 'address', 'academicYear', 'hasPhoto', 'status'
         ]);
 
       allow delete: if isAdmin() && isValidId(studentId);

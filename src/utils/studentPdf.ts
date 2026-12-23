@@ -16,6 +16,7 @@ export interface PrintableStudent {
   parentName?: string;
   phoneNumber?: string;
   address?: string;
+  academicYear?: string;
   hasPhoto?: boolean;
   status?: 'pending' | 'accepted' | 'rejected' | string;
   createdAt?: any;
@@ -266,10 +267,11 @@ export function generateAdminStudentPdf(
 
   const regNumber = student.registrationNumber || '-';
   const createdDate = formatTimestampIndonesian(student.createdAt);
+  const yearPart = student.academicYear ? `   •   TA ${student.academicYear}` : '';
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(75, 85, 99);
-  doc.text(`No. Registrasi: ${regNumber}   •   Tanggal Daftar: ${createdDate}`, pageW / 2, 53.5, {
+  doc.text(`No. Registrasi: ${regNumber}${yearPart}   •   Tgl. Daftar: ${createdDate}`, pageW / 2, 53.5, {
     align: 'center',
   });
 
