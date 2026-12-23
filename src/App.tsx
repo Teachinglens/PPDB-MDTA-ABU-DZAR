@@ -34,7 +34,8 @@ import {
   Image as ImageIcon,
   Printer,
   Calendar,
-  MessageCircle
+  MessageCircle,
+  RotateCcw
 } from 'lucide-react';
 
 // --- Error Handling ---
@@ -1587,6 +1588,15 @@ const AdminDashboard = () => {
   const [yearError, setYearError] = useState<string | null>(null);
   const [yearSuccess, setYearSuccess] = useState<string | null>(null);
 
+  const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const [resetDateKey, setResetDateKey] = useState<string>(() => getJakartaDateKey());
+  const [activeCounters, setActiveCounters] = useState<Array<{ dateKey: string; lastNumber: number }>>([]);
+  const [isLoadingCounters, setIsLoadingCounters] = useState(false);
+  const [isResettingCounter, setIsResettingCounter] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+  const [alsoDeleteStudents, setAlsoDeleteStudents] = useState(false);
+
   const [editForm, setEditForm] = useState({
     fullName: '',
     nik: '',
@@ -1631,6 +1641,93 @@ const AdminDashboard = () => {
     setYearError(null);
     setYearSuccess(null);
     setIsYearModalOpen(true);
+  };
+
+  const loadActiveCounters = async () => {
+    setIsLoadingCounters(true);
+    try {
+      const snap = await getDocs(query(collection(db, 'counters'), limit(50)));
+      const list = snap.docs
+        .map((d) => ({
+          dateKey: d.id,
+          lastNumber: Number(d.data().lastNumber || 0),
+        }))
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      setActiveCounters(list);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'counters');
+    } finally {
+      setIsLoadingCounters(false);
+    }
+  };
+
+  const handleOpenResetModal = () => {
+    setResetDateKey(getJakartaDateKey());
+    setResetError(null);
+    setResetSuccess(null);
+    setAlsoDeleteStudents(false);
+    setIsResetModalOpen(true);
+    loadActiveCounters();
+  };
+
+  const selectedCounter = activeCounters.find((c) => c.dateKey === resetDateKey);
+  const conflictingStudents = useMemo(
+    () =>
+      students.filter((s) => {
+        const reg = String(s.registrationNumber || s.id || '');
+        return resetDateKey.length === 10 && reg.startsWith(`${resetDateKey}-`);
+      }),
+    [students, resetDateKey]
+  );
+  const hasFirstIdConflict = conflictingStudents.some(
+    (s) => String(s.registrationNumber || s.id || '') === `${resetDateKey}-001`
+  );
+
+  const handleResetCounter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(resetDateKey)) {
+      setResetError('Pilih tanggal yang valid (format YYYY-MM-DD).');
+      return;
+    }
+    if (hasFirstIdConflict && !alsoDeleteStudents) {
+      setResetError(
+        `Nomor ${resetDateKey}-001 masih dipakai oleh data siswa yang ada. Centang opsi hapus data tanggal tersebut atau hapus secara manual terlebih dahulu.`
+      );
+      return;
+    }
+
+    setIsResettingCounter(true);
+    setResetError(null);
+    setResetSuccess(null);
+    const path = `counters/${resetDateKey}`;
+    try {
+      const refsToDelete = [doc(db, 'counters', resetDateKey)];
+      if (alsoDeleteStudents && conflictingStudents.length > 0) {
+        conflictingStudents.forEach((s) => {
+          if (s.hasPhoto) {
+            refsToDelete.push(doc(db, 'students', s.id, 'photos', 'passport'));
+          }
+          refsToDelete.push(doc(db, 'students', s.id));
+        });
+      }
+
+      // Firestore batch limit is 500 operations; chunk safely at 400
+      for (let i = 0; i < refsToDelete.length; i += 400) {
+        const batch = writeBatch(db);
+        refsToDelete.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+        await batch.commit();
+      }
+
+      setActiveCounters((prev) => prev.filter((c) => c.dateKey !== resetDateKey));
+      setAlsoDeleteStudents(false);
+      setResetSuccess(
+        `Nomor registrasi tanggal ${resetDateKey} berhasil direset. Pendaftar berikutnya akan dimulai dari ${resetDateKey}-001.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    } finally {
+      setIsResettingCounter(false);
+    }
   };
 
   const handleSaveAcademicYear = async (e: React.FormEvent) => {
@@ -2059,6 +2156,14 @@ const AdminDashboard = () => {
             <Upload className="w-4 h-4" />
             Logo Kop Surat
             {madrasahLogo && <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />}
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenResetModal}
+            className="px-4 py-2 bg-white text-amber-700 border border-amber-200 rounded-lg text-sm font-medium hover:bg-amber-50 transition-all flex items-center gap-2"
+          >
+            <RotateCcw className="w-4 h-4" />
+            Reset No. Reg
           </button>
           <button
             onClick={downloadData}
@@ -2823,6 +2928,185 @@ const AdminDashboard = () => {
                   >
                     {isSavingYear ? <Clock className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
                     Simpan Tahun
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Reset Registration Number Modal */}
+      <AnimatePresence>
+        {isResetModalOpen && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex justify-between items-center mb-5 pb-4 border-b border-gray-100">
+                <div>
+                  <h3 className="text-xl font-bold text-gray-900">Reset Nomor Registrasi</h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Kembalikan nomor urut pendaftaran ke <span className="font-mono font-semibold">001</span> untuk tanggal yang dipilih.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsResetModalOpen(false)}
+                  className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-all"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleResetCounter} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">Tanggal Counter</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="date"
+                      required
+                      value={resetDateKey}
+                      onChange={(e) => {
+                        setResetDateKey(e.target.value);
+                        setResetError(null);
+                        setResetSuccess(null);
+                        setAlsoDeleteStudents(false);
+                      }}
+                      className="flex-1 px-4 py-2.5 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetDateKey(getJakartaDateKey());
+                        setResetError(null);
+                        setResetSuccess(null);
+                        setAlsoDeleteStudents(false);
+                      }}
+                      className="px-3.5 py-2.5 bg-gray-100 text-gray-700 rounded-xl text-xs font-semibold hover:bg-gray-200 transition-all whitespace-nowrap"
+                    >
+                      Hari Ini
+                    </button>
+                  </div>
+                </div>
+
+                {activeCounters.length > 0 && (
+                  <div>
+                    <p className="text-[11px] font-semibold text-gray-500 mb-1.5">Riwayat Tanggal Aktif:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeCounters.slice(0, 8).map((c) => (
+                        <button
+                          key={c.dateKey}
+                          type="button"
+                          onClick={() => {
+                            setResetDateKey(c.dateKey);
+                            setResetError(null);
+                            setResetSuccess(null);
+                            setAlsoDeleteStudents(false);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-all ${
+                            resetDateKey === c.dateKey
+                              ? 'bg-amber-600 text-white border-amber-600 font-bold'
+                              : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-amber-50 hover:border-amber-200'
+                          }`}
+                        >
+                          {c.dateKey} (#{c.lastNumber})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-2 text-sm">
+                  <div className="flex justify-between items-center">
+                    <span className="text-gray-500 text-xs">Status Counter</span>
+                    <span className="font-mono font-bold text-gray-900">
+                      {isLoadingCounters
+                        ? 'Memuat...'
+                        : selectedCounter
+                          ? `Terakhir #${selectedCounter.lastNumber}`
+                          : 'Belum ada / 0'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-gray-500 text-xs">No. Berikutnya Saat Ini</span>
+                    <span className="font-mono font-semibold text-gray-700">
+                      {resetDateKey}-{String((selectedCounter?.lastNumber || 0) + 1).padStart(3, '0')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center pt-2 border-t border-gray-200">
+                    <span className="text-gray-600 text-xs font-semibold">No. Setelah Direset</span>
+                    <span className="font-mono font-bold text-emerald-700">{resetDateKey}-001</span>
+                  </div>
+                </div>
+
+                {conflictingStudents.length > 0 && (
+                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
+                    <div className="flex items-start gap-2 text-xs text-amber-800 leading-relaxed">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600" />
+                      <p>
+                        Masih terdapat <strong>{conflictingStudents.length} data siswa</strong> dengan prefix tanggal{' '}
+                        <span className="font-mono font-semibold">{resetDateKey}-</span>.
+                        {hasFirstIdConflict
+                          ? ' Karena nomor 001 masih terpakai, pendaftar baru akan ditolak jika data tersebut tidak dihapus.'
+                          : ' Nomor berikutnya yang berbenturan dengan data lama akan ditolak oleh sistem.'}
+                      </p>
+                    </div>
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={alsoDeleteStudents}
+                        onChange={(e) => setAlsoDeleteStudents(e.target.checked)}
+                        className="mt-0.5 rounded border-amber-300 text-red-600 focus:ring-red-500"
+                      />
+                      <span className="text-xs font-semibold text-red-700">
+                        Hapus juga {conflictingStudents.length} data siswa tanggal {resetDateKey} (beserta fotonya, permanen).
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {resetError && (
+                  <div className="p-3 bg-red-50 border border-red-100 rounded-xl flex items-center gap-2 text-xs text-red-700 font-medium">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    {resetError}
+                  </div>
+                )}
+
+                {resetSuccess && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center gap-2 text-xs text-emerald-800 font-medium">
+                    <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                    {resetSuccess}
+                  </div>
+                )}
+
+                <div className="flex gap-3 pt-4 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => setIsResetModalOpen(false)}
+                    className="flex-1 px-4 py-3 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition-all text-sm"
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      isResettingCounter ||
+                      isLoadingCounters ||
+                      (hasFirstIdConflict && !alsoDeleteStudents) ||
+                      (!selectedCounter && !alsoDeleteStudents)
+                    }
+                    className={`flex-1 px-4 py-3 text-white rounded-xl font-bold transition-all shadow-lg disabled:opacity-50 text-sm flex items-center justify-center gap-2 ${
+                      alsoDeleteStudents
+                        ? 'bg-red-600 hover:bg-red-700 shadow-red-100'
+                        : 'bg-amber-600 hover:bg-amber-700 shadow-amber-100'
+                    }`}
+                  >
+                    {isResettingCounter ? <Clock className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+                    {alsoDeleteStudents ? 'Reset & Hapus Data' : 'Reset ke 001'}
                   </button>
                 </div>
               </form>
