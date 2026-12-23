@@ -6,6 +6,7 @@ import React, { Component, createContext, useContext, useEffect, useState, useMe
 import { BrowserRouter as Router, Routes, Route, Link, useNavigate, useLocation } from 'react-router-dom';
 import { onAuthStateChanged, auth, db, doc, getDoc, setDoc, signOut, signInWithPopup, googleProvider, serverTimestamp, query, collection, onSnapshot, updateDoc, getDocs, deleteDoc, writeBatch, limit } from './firebase';
 import { processRedBgPhoto, ProcessedPhoto } from './utils/photo';
+import { generateAdminStudentPdf } from './utils/studentPdf';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   LayoutDashboard, 
@@ -30,7 +31,8 @@ import {
   Pencil,
   Upload,
   Camera,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Printer
 } from 'lucide-react';
 
 // --- Error Handling ---
@@ -1484,6 +1486,7 @@ const AdminDashboard = () => {
   const [previewStudent, setPreviewStudent] = useState<any | null>(null);
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [isLoadingPreviewPhoto, setIsLoadingPreviewPhoto] = useState(false);
+  const [printingId, setPrintingId] = useState<string | null>(null);
 
   const [editForm, setEditForm] = useState({
     fullName: '',
@@ -1499,6 +1502,27 @@ const AdminDashboard = () => {
     address: '',
     status: 'pending'
   });
+
+  const handlePrintStudentPdf = async (s: any, cachedPhoto?: string | null) => {
+    const targetId = s.id || s.registrationNumber || 'unknown';
+    setPrintingId(targetId);
+    try {
+      let photoUrl: string | null = cachedPhoto !== undefined ? cachedPhoto : null;
+      if (cachedPhoto === undefined && s.hasPhoto && s.id) {
+        try {
+          const photoSnap = await getDoc(doc(db, 'students', s.id, 'photos', 'passport'));
+          if (photoSnap.exists()) {
+            photoUrl = photoSnap.data().dataUrl || null;
+          }
+        } catch (photoErr) {
+          handleFirestoreError(photoErr, OperationType.GET, `students/${s.id}/photos/passport`);
+        }
+      }
+      generateAdminStudentPdf(s, photoUrl);
+    } finally {
+      setPrintingId(null);
+    }
+  };
 
   const handleOpenPhotoPreview = async (s: any) => {
     setPreviewStudent(s);
@@ -1886,6 +1910,18 @@ const AdminDashboard = () => {
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex gap-1">
                         <button
+                          onClick={() => handlePrintStudentPdf(s)}
+                          disabled={printingId === s.id}
+                          className="p-2 text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50"
+                          title="Cetak PDF Biodata (1 Lembar)"
+                        >
+                          {printingId === s.id ? (
+                            <Clock className="w-5 h-5 animate-spin" />
+                          ) : (
+                            <Printer className="w-5 h-5" />
+                          )}
+                        </button>
+                        <button
                           onClick={() => handleOpenPhotoPreview(s)}
                           disabled={!s.hasPhoto}
                           className={`p-2 rounded-lg transition-colors ${
@@ -1973,6 +2009,19 @@ const AdminDashboard = () => {
               {previewStudent.nik && (
                 <p className="text-xs text-center font-mono text-gray-500 mt-3">NIK: {previewStudent.nik}</p>
               )}
+              <button
+                type="button"
+                onClick={() => handlePrintStudentPdf(previewStudent, previewPhotoUrl)}
+                disabled={isLoadingPreviewPhoto || printingId === previewStudent.id}
+                className="mt-4 w-full px-4 py-2.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-50 text-sm flex items-center justify-center gap-2"
+              >
+                {printingId === previewStudent.id ? (
+                  <Clock className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Printer className="w-4 h-4" />
+                )}
+                Cetak PDF (1 Lembar)
+              </button>
             </motion.div>
           </div>
         )}
@@ -2196,7 +2245,28 @@ const AdminDashboard = () => {
                   />
                 </div>
 
-                <div className="flex gap-3 pt-4 border-t border-gray-100">
+                <div className="flex flex-col sm:flex-row gap-3 pt-4 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handlePrintStudentPdf(
+                        {
+                          ...editingStudent,
+                          ...editForm,
+                          parentName:
+                            editForm.parentName.trim() ||
+                            editForm.fatherName.trim() ||
+                            editingStudent.parentName,
+                        },
+                        editPhotoDataUrl
+                      )
+                    }
+                    disabled={isLoadingEditPhoto || isProcessingEditPhoto || printingId === editingStudent.id}
+                    className="px-4 py-3 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl font-bold hover:bg-emerald-100 transition-all text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Cetak PDF
+                  </button>
                   <button
                     type="button"
                     onClick={() => setEditingStudent(null)}
