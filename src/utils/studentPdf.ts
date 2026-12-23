@@ -157,14 +157,21 @@ function drawTwoColRow(
   doc.text(`: ${rightVal}`, x + half + labelW, y + 5.3);
 }
 
+export type StudentPdfVariant = 'admin' | 'accepted';
+
 /**
- * Generates a polished, systematic, single-page A4 PDF biodata sheet
- * for printing by MDTA Abu Dzar admins, including the student's uploaded 3x4 photo.
+ * Generates a polished, systematic, single-page A4 PDF sheet for MDTA Abu Dzar:
+ * - 'admin': Biodata & Bukti Pendaftaran Siswa Baru (for panitia archives)
+ * - 'accepted': Surat Keterangan Diterima (for parents to print after acceptance)
+ * Always includes the uploaded madrasah letterhead logo (if set) and student's 3x4 photo.
  */
 export function generateAdminStudentPdf(
   student: PrintableStudent,
-  photoDataUrl: string | null
+  photoDataUrl: string | null,
+  customLogoDataUrl?: string | null,
+  variant: StudentPdfVariant = 'admin'
 ): void {
+  const isAcceptedLetter = variant === 'accepted';
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = 210;
   const pageH = 297;
@@ -181,13 +188,17 @@ export function generateAdminStudentPdf(
   const logoX = marginX;
   const logoY = 11.5;
   const logoSize = 23;
-  const hasRealLogo = LOGO_BASE64 && LOGO_BASE64.length > 250;
+  const resolvedLogo =
+    customLogoDataUrl && customLogoDataUrl.startsWith('data:image/')
+      ? customLogoDataUrl
+      : LOGO_BASE64 && LOGO_BASE64.length > 250
+        ? LOGO_BASE64
+        : null;
 
-  if (hasRealLogo) {
+  if (resolvedLogo) {
     try {
-      doc.addImage(LOGO_BASE64, detectImageFormat(LOGO_BASE64), logoX, logoY, logoSize, logoSize);
+      doc.addImage(resolvedLogo, detectImageFormat(resolvedLogo), logoX, logoY, logoSize, logoSize);
     } catch {
-      // fallback emblem drawn below if image fails
       drawFallbackEmblem(doc, logoX, logoY, logoSize);
     }
   } else {
@@ -246,20 +257,41 @@ export function generateAdminStudentPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(17, 24, 39);
-  doc.text('BIODATA & BUKTI PENDAFTARAN SISWA BARU', pageW / 2, 49, { align: 'center' });
+  doc.text(
+    isAcceptedLetter ? 'SURAT KETERANGAN DITERIMA' : 'BIODATA & BUKTI PENDAFTARAN SISWA BARU',
+    pageW / 2,
+    48.5,
+    { align: 'center' }
+  );
 
   const regNumber = student.registrationNumber || '-';
   const createdDate = formatTimestampIndonesian(student.createdAt);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(75, 85, 99);
-  doc.text(`No. Registrasi: ${regNumber}   •   Tanggal Daftar: ${createdDate}`, pageW / 2, 54.2, {
+  doc.text(`No. Registrasi: ${regNumber}   •   Tanggal Daftar: ${createdDate}`, pageW / 2, 53.5, {
     align: 'center',
   });
 
+  if (isAcceptedLetter) {
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(167, 243, 208);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(marginX, 56.5, contentW, 8.2, 1.8, 1.8, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(6, 95, 70);
+    doc.text(
+      'Berdasarkan hasil verifikasi Panitia PSB MDTA ABU DZAR, calon siswa di bawah ini dinyatakan DITERIMA sebagai siswa baru.',
+      pageW / 2,
+      61.6,
+      { align: 'center' }
+    );
+  }
+
   // --- HERO SUMMARY CARD + PAS FOTO 3x4 ---
-  const heroY = 59.5;
-  const heroH = 51;
+  const heroY = isAcceptedLetter ? 67.5 : 59.5;
+  const heroH = 49.5;
   doc.setFillColor(249, 250, 251);
   doc.setDrawColor(209, 250, 229);
   doc.setLineWidth(0.45);
@@ -358,7 +390,7 @@ export function generateAdminStudentPdf(
   });
 
   // --- SECTION A: DATA PRIBADI CALON SISWA ---
-  let y = 117;
+  let y = isAcceptedLetter ? 121.5 : 115;
   drawSectionHeader(doc, 'A.  DATA PRIBADI CALON SISWA', marginX, y, contentW);
   y += 7.2;
 
@@ -524,7 +556,9 @@ export function generateAdminStudentPdf(
   doc.setFontSize(7.2);
   doc.setTextColor(107, 114, 128);
   doc.text(
-    'Dokumen ini dicetak melalui sistem PSB Online MDTA ABU DZAR sebagai arsip resmi pendaftaran siswa baru.',
+    isAcceptedLetter
+      ? 'Surat ini adalah bukti penerimaan resmi. Harap dibawa saat daftar ulang ke kantor MDTA ABU DZAR.'
+      : 'Dokumen ini dicetak melalui sistem PSB Online MDTA ABU DZAR sebagai arsip resmi pendaftaran siswa baru.',
     marginX,
     footerY + 4.8
   );
@@ -536,7 +570,11 @@ export function generateAdminStudentPdf(
   doc.rect(0, pageH - 3.5, pageW, 3.5, 'F');
 
   const safeReg = (student.registrationNumber || 'SISWA').replace(/[^a-zA-Z0-9_-]/g, '');
-  doc.save(`Formulir_Pendaftaran_${safeReg}.pdf`);
+  doc.save(
+    isAcceptedLetter
+      ? `Surat_Keterangan_Diterima_${safeReg}.pdf`
+      : `Formulir_Pendaftaran_${safeReg}.pdf`
+  );
 }
 
 function drawFallbackEmblem(doc: jsPDF, x: number, y: number, size: number) {

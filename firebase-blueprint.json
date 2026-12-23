@@ -68,6 +68,24 @@
         "role": { "type": "string", "enum": ["admin", "user"] }
       },
       "required": ["uid", "email", "role"]
+    },
+    "MadrasahSettings": {
+      "title": "MadrasahSettings",
+      "description": "Shared madrasah letterhead configuration such as the uploaded logo",
+      "type": "object",
+      "properties": {
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 250000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp);base64,"
+        },
+        "contentType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logoDataUrl", "contentType", "updatedAt"]
     }
   },
   "firestore": {
@@ -82,6 +100,10 @@
     "/users/{userId}": {
       "schema": "User",
       "description": "User profiles and roles"
+    },
+    "/settings/{settingId}": {
+      "schema": "MadrasahSettings",
+      "description": "Global madrasah branding settings (e.g. letterhead logo at settings/madrasah)"
     }
   }
 }

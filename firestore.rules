@@ -155,7 +155,34 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidMadrasahSettings(data) {
+      return data.keys().hasAll(['logoDataUrl', 'contentType', 'updatedAt']) &&
+        data.keys().hasOnly(['logoDataUrl', 'contentType', 'updatedAt']) &&
+        data.logoDataUrl is string &&
+        data.logoDataUrl.size() > 0 &&
+        data.logoDataUrl.size() <= 250000 &&
+        data.logoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        data.contentType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
+
+    // Shared madrasah branding settings (letterhead logo)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'madrasah';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'madrasah' &&
+        isValidMadrasahSettings(incoming());
+      allow update: if isAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'madrasah' &&
+        isValidMadrasahSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['logoDataUrl', 'contentType', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(settingId) && settingId == 'madrasah';
+    }
 
     // Users collection (PII restricted to owner or admin)
     match /users/{userId} {

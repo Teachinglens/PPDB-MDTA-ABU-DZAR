@@ -5,7 +5,7 @@ import { useParams } from 'react-router-dom';
 import React, { Component, createContext, useContext, useEffect, useState, useMemo } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useNavigate, useLocation } from 'react-router-dom';
 import { onAuthStateChanged, auth, db, doc, getDoc, setDoc, signOut, signInWithPopup, googleProvider, serverTimestamp, query, collection, onSnapshot, updateDoc, getDocs, deleteDoc, writeBatch, limit } from './firebase';
-import { processRedBgPhoto, ProcessedPhoto } from './utils/photo';
+import { processRedBgPhoto, ProcessedPhoto, processMadrasahLogo } from './utils/photo';
 import { generateAdminStudentPdf } from './utils/studentPdf';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -1165,8 +1165,27 @@ const ProgressPage = () => {
   const [regId, setRegId] = useState('');
   const [student, setStudent] = useState<any>(null);
   const [studentPhoto, setStudentPhoto] = useState<string | null>(null);
+  const [madrasahLogo, setMadrasahLogo] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const loadLogo = async () => {
+      try {
+        const logoSnap = await getDoc(doc(db, 'settings', 'madrasah'));
+        if (active && logoSnap.exists()) {
+          setMadrasahLogo(logoSnap.data().logoDataUrl || null);
+        }
+      } catch (err) {
+        console.error('Failed to load madrasah logo:', err);
+      }
+    };
+    loadLogo();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1308,131 +1327,42 @@ const ProgressPage = () => {
 
               {student.status === 'accepted' && (
                 <div className="p-6 bg-emerald-50 rounded-2xl border border-emerald-100">
-                  <h4 className="font-bold text-emerald-800 mb-2 flex items-center gap-2">
-                    <CheckCircle className="w-5 h-5" />
-                    Selamat! Anda Diterima
-                  </h4>
+                  <div className="flex items-start gap-3 mb-3">
+                    {madrasahLogo && (
+                      <img
+                        src={madrasahLogo}
+                        alt="Logo MDTA Abu Dzar"
+                        className="w-12 h-12 object-contain rounded-lg bg-white p-1 border border-emerald-200 flex-shrink-0"
+                      />
+                    )}
+                    <div>
+                      <h4 className="font-bold text-emerald-800 flex items-center gap-2">
+                        <CheckCircle className="w-5 h-5" />
+                        Selamat! Anda Diterima
+                      </h4>
+                      <p className="text-xs text-emerald-700 mt-0.5">
+                        Silakan cetak Surat Keterangan Diterima di bawah ini untuk dibawa saat daftar ulang.
+                      </p>
+                    </div>
+                  </div>
                   <div className="text-sm text-emerald-700 leading-relaxed space-y-2">
                     <p>Silakan datang ke MDTA ABU DZAR pada jam kerja untuk melakukan daftar ulang dengan membawa berkas:</p>
                     <ul className="list-decimal list-inside ml-2">
                       <li>Fotokopi Akte Kelahiran</li>
                       <li>Fotokopi Kartu Keluarga</li>
                       <li>Pas foto 3x4 2 lembar dengan background merah</li>
-                      <li>Surat Keterangan yang ditandatangani orang tua (Download di bawah)</li>
+                      <li>Surat Keterangan Diterima yang ditandatangani orang tua (Cetak/Download di bawah)</li>
                     </ul>
                     <div className="pt-4">
                       <button
-                        onClick={() => {
-                          const doc = new jsPDF();
-                          
-                          // Logo
-                          try {
-                            doc.addImage(LOGO_BASE64, 'PNG', 20, 15, 30, 30);
-                          } catch (e) {
-                            console.error('Error adding logo to PDF:', e);
-                          }
-                          
-                          // Header
-                          doc.setFont('helvetica', 'bold');
-                          doc.setFontSize(14);
-                          doc.text('YAYASAN ABU DZAR AL-GHIFFARY', 110, 20, { align: 'center' });
-                          
-                          doc.setFontSize(12);
-                          doc.text('MADRASAH DINIYAH TAKMILIYAH AWALIYAH', 110, 27, { align: 'center' });
-                          
-                          doc.setFontSize(22);
-                          doc.text('ABU DZAR', 110, 38, { align: 'center' });
-                          
-                          doc.setFont('helvetica', 'normal');
-                          doc.setFontSize(10);
-                          doc.text('Alamat: Jl. Raya Serang Km. 3 Komp. Cigadung Mandiri RT 01/10.', 110, 45, { align: 'center' });
-                          doc.text('Email: mdta.abudzar@gmail.com', 110, 50, { align: 'center' });
-                          
-                          // Double Line Separator
-                          doc.setLineWidth(0.8);
-                          doc.line(20, 54, 190, 54);
-                          doc.setLineWidth(0.2);
-                          doc.line(20, 56, 190, 56);
-
-                          // Narrative
-                          doc.setFontSize(11);
-                          doc.setFont('helvetica', 'bold');
-                          doc.text('SURAT KETERANGAN DITERIMA', 105, 66, { align: 'center' });
-                          
-                          doc.setFont('helvetica', 'normal');
-                          const narrative = `Berdasarkan hasil verifikasi data pendaftaran, dengan ini Panitia Penerimaan Siswa Baru MDTA ABU DZAR menyatakan bahwa calon siswa di bawah ini:`;
-                          const splitNarrative = doc.splitTextToSize(narrative, 170);
-                          doc.text(splitNarrative, 20, 75);
-
-                          doc.setFont('helvetica', 'bold');
-                          doc.text('DITERIMA', 105, 86, { align: 'center' });
-                          doc.setFont('helvetica', 'normal');
-
-                          // Student Data
-                          let y = 96;
-                          const labels: [string, string][] = [
-                            ['No. Registrasi', student.registrationNumber || '-'],
-                            ['Nama Lengkap', student.fullName || '-'],
-                            ['NIK', student.nik || '-'],
-                            ['Jenis Kelamin', student.gender || '-'],
-                            ['Tempat, Tgl Lahir', `${student.birthPlace || '-'}, ${student.birthDate || '-'}`],
-                            ['Kelas di SD', student.sdClass || '-'],
-                            ['Nama Ayah', student.fatherName || '-'],
-                            ['Nama Ibu', student.motherName || '-'],
-                            ['Nama Wali/Ortu', student.parentName || '-'],
-                            ['Nomor Telepon', student.phoneNumber || '-'],
-                            ['Alamat', student.address || '-']
-                          ];
-
-                          labels.forEach(([label, value]) => {
-                            doc.setFont('helvetica', 'bold');
-                            doc.text(`${label}`, 25, y);
-                            doc.text(':', 65, y);
-                            doc.setFont('helvetica', 'normal');
-                            const splitValue = doc.splitTextToSize(String(value), 115);
-                            doc.text(splitValue, 70, y);
-                            y += (splitValue.length * 5.8);
-                          });
-
-                          // Photo Box
-                          y += 10;
-                          doc.setLineWidth(0.2);
-                          if (studentPhoto) {
-                            try {
-                              doc.addImage(studentPhoto, 'JPEG', 25, y, 30, 40);
-                            } catch (e) {
-                              console.error('Error adding student photo to PDF:', e);
-                            }
-                          } else {
-                            doc.setFontSize(8);
-                            doc.text('Foto 3x4', 40, y + 20, { align: 'center' });
-                          }
-                          doc.rect(25, y, 30, 40); // 3x4 ratio border
-
-                          // Signature
-                          doc.setFontSize(11);
-                          const today = new Date().toLocaleDateString('id-ID', { 
-                            day: 'numeric', 
-                            month: 'long', 
-                            year: 'numeric' 
-                          });
-                          doc.text(`Dicetak pada: ${today}`, 130, y);
-                          doc.text('Tanda Tangan Orang Tua/Wali', 130, y + 10);
-                          doc.line(130, y + 40, 185, y + 40);
-                          doc.text(`( ${student.parentName || student.fatherName || '-'} )`, 130, y + 45);
-
-                          // Footer Info
-                          doc.setFontSize(9);
-                          doc.setFont('helvetica', 'italic');
-                          const footer = '*Surat ini adalah bukti pendaftaran online yang sah. Silakan bawa surat ini saat melakukan daftar ulang ke kantor MDTA ABU DZAR.';
-                          doc.text(doc.splitTextToSize(footer, 170), 20, 280);
-
-                          doc.save(`Surat_Diterima_${student.registrationNumber}.pdf`);
-                        }}
-                        className="flex items-center gap-2 px-6 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100"
+                        type="button"
+                        onClick={() =>
+                          generateAdminStudentPdf(student, studentPhoto, madrasahLogo, 'accepted')
+                        }
+                        className="flex items-center justify-center gap-2 w-full sm:w-auto px-6 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100"
                       >
-                        <Download className="w-5 h-5" />
-                        Download Surat Keterangan (PDF)
+                        <Printer className="w-5 h-5" />
+                        Cetak / Download Hasil Diterima (PDF)
                       </button>
                     </div>
                   </div>
@@ -1487,6 +1417,13 @@ const AdminDashboard = () => {
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [isLoadingPreviewPhoto, setIsLoadingPreviewPhoto] = useState(false);
   const [printingId, setPrintingId] = useState<string | null>(null);
+  const [madrasahLogo, setMadrasahLogo] = useState<string | null>(null);
+  const [isLogoModalOpen, setIsLogoModalOpen] = useState(false);
+  const [logoDraft, setLogoDraft] = useState<{ dataUrl: string; contentType: 'image/png' | 'image/jpeg' } | null>(null);
+  const [isProcessingLogo, setIsProcessingLogo] = useState(false);
+  const [isSavingLogo, setIsSavingLogo] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [logoSuccess, setLogoSuccess] = useState<string | null>(null);
 
   const [editForm, setEditForm] = useState({
     fullName: '',
@@ -1503,6 +1440,87 @@ const AdminDashboard = () => {
     status: 'pending'
   });
 
+  useEffect(() => {
+    let active = true;
+    const loadLogo = async () => {
+      try {
+        const logoSnap = await getDoc(doc(db, 'settings', 'madrasah'));
+        if (active && logoSnap.exists()) {
+          setMadrasahLogo(logoSnap.data().logoDataUrl || null);
+        }
+      } catch (err) {
+        console.error('Failed to load madrasah logo:', err);
+      }
+    };
+    loadLogo();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleOpenLogoModal = () => {
+    setLogoDraft(null);
+    setLogoError(null);
+    setLogoSuccess(null);
+    setIsLogoModalOpen(true);
+  };
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoError(null);
+    setLogoSuccess(null);
+    setIsProcessingLogo(true);
+    try {
+      const processed = await processMadrasahLogo(file);
+      setLogoDraft(processed);
+    } catch (err: any) {
+      setLogoError(err?.message || 'Gagal memproses file logo.');
+    } finally {
+      setIsProcessingLogo(false);
+    }
+  };
+
+  const handleSaveLogo = async () => {
+    if (!logoDraft) return;
+    setIsSavingLogo(true);
+    setLogoError(null);
+    setLogoSuccess(null);
+    const path = 'settings/madrasah';
+    try {
+      await setDoc(doc(db, 'settings', 'madrasah'), {
+        logoDataUrl: logoDraft.dataUrl,
+        contentType: logoDraft.contentType,
+        updatedAt: serverTimestamp(),
+      });
+      setMadrasahLogo(logoDraft.dataUrl);
+      setLogoDraft(null);
+      setLogoSuccess('Logo kop surat berhasil disimpan dan otomatis digunakan di semua cetakan PDF.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } finally {
+      setIsSavingLogo(false);
+    }
+  };
+
+  const handleDeleteLogo = async () => {
+    setIsSavingLogo(true);
+    setLogoError(null);
+    setLogoSuccess(null);
+    const path = 'settings/madrasah';
+    try {
+      await deleteDoc(doc(db, 'settings', 'madrasah'));
+      setMadrasahLogo(null);
+      setLogoDraft(null);
+      setLogoSuccess('Logo kustom dihapus. Kop surat kembali menggunakan lambang default.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    } finally {
+      setIsSavingLogo(false);
+    }
+  };
+
   const handlePrintStudentPdf = async (s: any, cachedPhoto?: string | null) => {
     const targetId = s.id || s.registrationNumber || 'unknown';
     setPrintingId(targetId);
@@ -1518,7 +1536,7 @@ const AdminDashboard = () => {
           handleFirestoreError(photoErr, OperationType.GET, `students/${s.id}/photos/passport`);
         }
       }
-      generateAdminStudentPdf(s, photoUrl);
+      generateAdminStudentPdf(s, photoUrl, madrasahLogo, 'admin');
     } finally {
       setPrintingId(null);
     }
@@ -1781,6 +1799,15 @@ const AdminDashboard = () => {
           <p className="text-gray-500">Kelola pendaftaran siswa baru MDTA ABU DZAR.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleOpenLogoModal}
+            className="px-4 py-2 bg-white text-emerald-700 border border-emerald-200 rounded-lg text-sm font-medium hover:bg-emerald-50 transition-all flex items-center gap-2"
+          >
+            <Upload className="w-4 h-4" />
+            Logo Kop Surat
+            {madrasahLogo && <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />}
+          </button>
           <button
             onClick={downloadData}
             className="px-4 py-2 bg-white text-emerald-600 border border-emerald-200 rounded-lg text-sm font-medium hover:bg-emerald-50 transition-all flex items-center gap-2"
@@ -2284,6 +2311,137 @@ const AdminDashboard = () => {
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Madrasah Logo Upload Modal */}
+      <AnimatePresence>
+        {isLogoModalOpen && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl border border-gray-100"
+            >
+              <div className="flex justify-between items-center mb-5 pb-4 border-b border-gray-100">
+                <div>
+                  <h3 className="text-xl font-bold text-gray-900">Logo Kop Surat Madrasah</h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Digunakan pada cetakan PDF panitia & Surat Keterangan Diterima orang tua.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setIsLogoModalOpen(false)}
+                  className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-all"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Live Letterhead Preview */}
+              <div className="mb-5 p-4 rounded-2xl border border-emerald-200 bg-gray-50">
+                <p className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider mb-2">
+                  Pratinjau Kop Surat
+                </p>
+                <div className="bg-white p-3 rounded-xl border border-gray-200 flex items-center gap-3">
+                  <div className="w-16 h-16 rounded-xl flex-shrink-0 border border-gray-200 bg-white flex items-center justify-center overflow-hidden p-1">
+                    {logoDraft?.dataUrl || madrasahLogo ? (
+                      <img
+                        src={logoDraft?.dataUrl || madrasahLogo || ''}
+                        alt="Preview logo madrasah"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <div className="w-full h-full rounded-lg bg-emerald-600 text-white flex flex-col items-center justify-center text-center leading-tight">
+                        <span className="text-[10px] font-bold">MDTA</span>
+                        <span className="text-[7px] font-semibold">ABU DZAR</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex-1 text-center leading-snug pr-2">
+                    <p className="text-[10px] font-bold text-emerald-800">YAYASAN ABU DZAR AL-GHIFFARY</p>
+                    <p className="text-[9px] font-bold text-gray-800">MADRASAH DINIYAH TAKMILIYAH AWALIYAH</p>
+                    <p className="text-base font-black text-emerald-600 tracking-wide">ABU DZAR</p>
+                    <p className="text-[8px] text-gray-500">Jl. Raya Serang Km. 3 Komp. Cigadung Mandiri RT 01/10</p>
+                  </div>
+                </div>
+                <div className="mt-2 h-[3px] bg-emerald-600 rounded-full" />
+                <div className="mt-0.5 h-[1px] bg-amber-500 rounded-full" />
+              </div>
+
+              {logoError && (
+                <div className="mb-4 p-3 bg-red-50 border border-red-100 rounded-xl flex items-center gap-2 text-xs text-red-700 font-medium">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  {logoError}
+                </div>
+              )}
+
+              {logoSuccess && (
+                <div className="mb-4 p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center gap-2 text-xs text-emerald-800 font-medium">
+                  <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                  {logoSuccess}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 mb-6">
+                <label className={`flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold cursor-pointer transition-all ${
+                  isProcessingLogo
+                    ? 'bg-gray-200 text-gray-500 pointer-events-none'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                }`}>
+                  {isProcessingLogo ? (
+                    <Clock className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Upload className="w-4 h-4" />
+                  )}
+                  {isProcessingLogo ? 'Memproses...' : logoDraft || madrasahLogo ? 'Pilih Logo Lain' : 'Upload Logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={handleLogoFileChange}
+                    disabled={isProcessingLogo || isSavingLogo}
+                  />
+                </label>
+
+                {madrasahLogo && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteLogo}
+                    disabled={isSavingLogo || isProcessingLogo}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white border border-red-200 text-red-600 hover:bg-red-50 transition-all disabled:opacity-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Hapus Logo
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] text-gray-400 mb-5 leading-relaxed">
+                Disarankan menggunakan file <strong>PNG transparan</strong> persegi agar tampilan logo tajam di kop surat. Maks. 5 MB (otomatis dioptimalkan).
+              </p>
+
+              <div className="flex gap-3 pt-4 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setIsLogoModalOpen(false)}
+                  className="flex-1 px-4 py-3 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition-all text-sm"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveLogo}
+                  disabled={!logoDraft || isSavingLogo || isProcessingLogo}
+                  className="flex-1 px-4 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 disabled:opacity-50 text-sm flex items-center justify-center gap-2"
+                >
+                  {isSavingLogo ? <Clock className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                  Simpan Logo
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
